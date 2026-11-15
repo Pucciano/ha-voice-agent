@@ -1,16 +1,16 @@
 # Helpers of the window alert (issue #34), in the shape of
 # configuration.yaml. In Home Assistant they are UI helpers (Settings ->
-# Devices & services -> Helpers), created through the websocket command
-# `input_number/create`; keep this copy and Home Assistant in sync. See
-# docs/window_alert.md.
+# Devices & services -> Helpers), created through the websocket commands
+# `input_number/create` and `input_text/create`; keep this copy and Home
+# Assistant in sync. See docs/window_alert.md.
 #
 # A UI helper takes its entity id from the name it is created with, so each
-# one is created with its key as the name and renamed afterwards. Neither has
+# one is created with its key as the name and renamed afterwards. None has
 # an `initial` value: that would replace the restored state after every
 # restart. The first values (2 °C, 5 minutes) are set once after creating
 # them.
 #
-# Neither entity is exposed to Assist, so their names stay out of the
+# No entity is exposed to Assist, so their names stay out of the
 # Speech-to-Phrase vocabulary.
 
 input_number:
@@ -34,3 +34,14 @@ input_number:
     mode: box
     unit_of_measurement: min
     icon: mdi:timer-outline
+
+input_text:
+  # Thermostats switched off by window_heating_off, with the mode and target
+  # temperature to restore: "<climate entity>:<hvac mode>:<temperature>",
+  # separated by spaces. Written by the automation only.
+  window_heating_saved:
+    name: Fensterhinweis Heizung gespeichert
+    min: 0
+    max: 255
+    mode: text
+    icon: mdi:radiator-off
