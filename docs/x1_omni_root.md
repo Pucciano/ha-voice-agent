@@ -243,18 +243,22 @@ Confirmed MTD layout on this X1 OMNI (boot log — re-check with `cat /proc/mtd`
 | mtd7 | model | 150 MiB |
 | mtd8 | userdata | 178.5 MiB |
 
-Role-to-device map for the backup (confirm with `ubinfo -a` as root):
+Role-to-device map for the backup, confirmed on this unit with `ubinfo -a`
+(sizes are firmware-specific — here firmware ARM 2.3.9; re-read them on your
+robot before each dump):
 
-| Role | Device on this X1 OMNI |
-|---|---|
-| `rootfs` | `/dev/ubi0_0` (SquashFS; `ubiblock0_0` is the read-only view; UBI `ubi0` on mtd5 `system`) |
-| `sysinfo` | `/dev/ubi2_0` (serial, device id, MQTT secrets — sensitive) |
-| `bootloader` | `/dev/mtd0` |
-| `uboot` | `/dev/mtd1` |
+| Role | Device | Type / attach | Size (bytes) |
+|---|---|---|---|
+| `rootfs` | `/dev/ubi0_0` | UBI static SquashFS; `ubi0` on mtd5 `system` (`ubiblock0_0` is the read-only view) | 83177472 |
+| `sysinfo` | `/dev/ubi2_0` | UBI dynamic `sys`; `ubi2` on mtd2 `sys` — serial, device id, MQTT secrets, **sensitive** | 2285568 |
+| `bootloader` | `/dev/mtd0` | raw MTD | 5242880 |
+| `uboot` | `/dev/mtd1` | raw MTD | 3670016 |
 
-Only paths you confirmed from this inventory go into the backup. Note that full
-restorability may also depend on the kernel, `model` (mtd7) and other MTD/UBI
-regions; **four images do not back up the whole device** (see step 8).
+Only paths you confirmed from this inventory go into the backup. The writable
+`/data` (`/dev/ubi1_0` on mtd8) and the `model` SquashFS (`/dev/ubi3_0` on
+mtd7, mounted read-only at `/model`) are outside the minimal M1 set — `model`
+is worth an extra read-only image for a fuller restore. **Four images do not
+back up the whole device** (see step 8).
 
 ## 6. Wi-Fi provisioning for the dump
 
@@ -313,6 +317,20 @@ and for an MTD partition:
 md5sum /dev/mtd0
 cat /sys/class/mtd/mtd0/size
 dd if=/dev/mtd0 bs=1M | nc -l -p 9000
+```
+
+Worked sequence for this unit (the robot prints the md5 and size per device;
+the `EXPECT_SIZE` values are this unit's under firmware 2.3.9):
+
+```bash
+make x1-backup ROBOT=<robot-ip> ROLE=rootfs     DEV=/dev/ubi0_0 \
+  EXPECT_SIZE=83177472 EXPECT_MD5=<from-robot>
+make x1-backup ROBOT=<robot-ip> ROLE=sysinfo    DEV=/dev/ubi2_0 \
+  EXPECT_SIZE=2285568  EXPECT_MD5=<from-robot>
+make x1-backup ROBOT=<robot-ip> ROLE=bootloader DEV=/dev/mtd0 \
+  EXPECT_SIZE=5242880  EXPECT_MD5=<from-robot>
+make x1-backup ROBOT=<robot-ip> ROLE=uboot      DEV=/dev/mtd1 \
+  EXPECT_SIZE=3670016  EXPECT_MD5=<from-robot>
 ```
 
 Back up `rootfs`, `sysinfo`, `bootloader` and `uboot`. Images and the
