@@ -278,6 +278,12 @@ the robot must be reachable on an isolated LAN. Pick the case that applies:
          dump cannot be completed with these tools in that case. (A future,
          sequenced-and-checksummed serial transfer could fill this gap; an
          unchecked base64 console capture is not a verified image.)
+
+(d) Robot runs its own access point (observed on this unit: a built-in AP on a
+    wlanX interface with no uplink, the station interface without an IPv4)
+      -> simplest and inherently WAN-free: join that AP from the Mac and reach
+         the robot at its AP gateway (a private address such as 192.0.2.1).
+         Confirm `ip route` on the robot shows no default gateway.
 ```
 
 ## 7. Verified logical firmware backups
@@ -287,10 +293,15 @@ but unverified on the OMNI's BusyBox `nc`, so confirm its EOF/exit behaviour
 with a small, non-confidential transfer before any real image:
 
 ```bash
-make x1-backup ROBOT=<robot-ip> ROLE=test EXPECT_SIZE=1048576
-# On the robot, when prompted:
+# On the robot FIRST (it must be listening before the Mac connects):
 #   dd if=/dev/zero bs=1M count=1 | nc -l -p 9000
+# then on the Mac:
+make x1-backup ROBOT=<robot-ip> ROLE=test EXPECT_SIZE=1048576
 ```
+
+If BusyBox rejects `nc -l -p 9000`, try `nc -l 9000`; if it rejects `bs=1M`,
+use `bs=1048576`. Start the robot listener first each time — the receiver gives
+up after a short connect timeout.
 
 Then back up each mapped role. `make x1-backup` prints the exact robot-side
 command (the size and md5 come from the same device file as the `dd`), connects
@@ -358,6 +369,9 @@ bootloader. On this unit `system` (mtd5, 110 MiB) and `system_b` (mtd6, 30 MiB)
 are **not** an equal-size A/B pair, so there is no like-for-like RootFS mirror
 to fall back on. For a later full physical image, `nanddump` needs this NAND's
 geometry: 512 MiB ESMT SPI-NAND, 4096-byte page, 256 KiB erase block.
+`nanddump` is present at `/sbin/nanddump`; a read-only OOB image of one
+partition is `nanddump -o -f <out-file> /dev/mtdN`, streamed to the Mac and
+kept outside the repo like the other images.
 
 ## 9. U-Boot recovery reachability (read-only)
 
