@@ -1,0 +1,382 @@
+# Deebot X1 OMNI rooting
+
+This runbook is **Milestone 1** of taking an Ecovacs Deebot X1 OMNI off the
+Ecovacs cloud and under local Home Assistant control: get a `root` shell on the
+robot over its 3.3 V UART console, inventory the hardware and firmware
+read-only, and make verified firmware backups. It needs **no Ecovacs account
+and no internet connection to the robot**, and runs entirely on an Apple
+Silicon Mac. It **does not flash anything** — no NAND or UBI write happens in
+Milestone 1.
+
+The rooting itself is physical work you do by hand with a serial adapter. This
+repository provides the macOS tooling that supports it: `make x1-console`,
+`make x1-login`, `make x1-backup` and `make x1-test`, backed by
+`scripts/x1_serial.py`, `scripts/x1_uart_login.py`, `scripts/x1_uart_console.sh`
+and `scripts/x1_backup_recv.sh` / `scripts/x1_backup_recv.py`.
+
+## Roadmap
+
+The end goal is a fully local vacuum in Home Assistant, so the work is staged:
+
+| Milestone | Scope |
+|---|---|
+| **M0** | Hardware and network pre-check (this runbook, step 0) |
+| **M1** | UART root and verified firmware backup — **this runbook** |
+| M2 | Persistent local access: RootFS mod, SSH key, controlled U-Boot flash |
+| M3 | Local robot software: the `valetudo-ecovacs-x1` fork, no cloud |
+| M4 | Home Assistant: MQTT discovery, vacuum entity, map, room cleaning |
+| M5 | Sustained operation and a full offline proof |
+
+A working local backend in M3 is **not** a finished Home Assistant
+integration; the MQTT wiring in M4 is a separate step.
+
+## Source provenance (read before you wire anything)
+
+The most detailed public root and backup notes were taken on an **X1 Plus**;
+the independent **X1 OMNI** observations are `itsjfx`'s (see Sources). The UART
+pinout, the serial-number-to-password class token, and the partition / UBI
+layout **must be verified on your own OMNI**, never copied across. The only
+reliably shared anchor is that **GND sits on the micro-USB side** of the debug
+header, and the OMNI debug image may be rotated 180° versus the X1 Plus
+diagrams. Every value borrowed from the X1 Plus below is marked *verify on your
+OMNI*.
+
+## Scope and safety
+
+In scope: internet isolation, UART identification, root login, read-only
+inventory, verified logical firmware backups, a read-only U-Boot reachability
+check.
+
+Out of scope and **forbidden in Milestone 1** (any one of these can brick the
+robot):
+
+```text
+ubiupdatevol   ubiformat   ubimkvol   ubi write
+nandwrite      flash_erase
+dd of=/dev/mtd...           dd of=/dev/ubi...
+```
+
+Nothing in this workflow issues an intentional MTD or UBI write. It still
+cannot guarantee the NAND stays byte-for-byte frozen, because the running stock
+OS may write its own `/data` volume (`ubi1`) on its own. The only guarantee is:
+**we run no flash-write command until root is confirmed and the backups are
+verified.**
+
+## Prerequisites
+
+**Adapter (3.3 V logic only — never connect VCC to the robot):**
+
+| Tier | Device | Notes |
+|---|---|---|
+| Preferred | STLINK-V3SET + MB1440 | built-in 3.3 V Virtual COM Port (VCP); JTAG/SWD unused |
+| Alternative | Arduino Nano RP2040 Connect / Due | needs a bidirectional USB-UART bridge sketch |
+| Fallback | CP210x / FTDI / CH340 USB-TTL | any 3.3 V TTL adapter |
+
+STLINK-V3SET wiring, from ST UM2448 rev 9, p.25, Table 8. The `T_VCP_*` names
+are from the **target's** point of view, not the STLINK's:
+
+```text
+MB1440 CN3        meaning              connect to
+----------        -------              ----------
+Pin 1 T_VCP_TX    STLINK input    <--  Deebot SoC TX
+Pin 2 T_VCP_RX    STLINK output   -->  Deebot SoC RX
+(CN3 has no GND)
+MB1440 CN6 Pin 3  GND             ---  Deebot GND   (or CN4 Pin 3)
+
+3.3 V logic, 115200 baud, 8N1, no flow control.
+Do NOT connect VCC / SWD / SWIM / JTAG / Reset.
+```
+
+**Software (native on Apple Silicon — no Intel Mac, no Linux VM):**
+
+```bash
+brew install minicom squashfs
+```
+
+`uv` runs the helper scripts with pinned, throw-away dependencies; nothing is
+installed into the system Python.
+
+**Also:** a multimeter (continuity + DC volts), and — only for the firmware
+dump — a local network with the internet (WAN) blocked.
+
+## 0. Hardware and network pre-check (M0)
+
+Do this once, before Milestone 1, and keep the notes with the backups
+(outside this repository):
+
+- Record the exact model, region and board revision; photograph the debug
+  header and the micro-USB area.
+- Record the **20-character alphanumeric serial number** from the label under
+  the dust bin (it is not a plain decimal number). It is needed for the
+  password derivation.
+- With the robot off and the adapter TX disconnected, **measure the debug-pad
+  voltages** against GND to confirm 3.3 V logic before connecting anything.
+- Identify the macOS device for your adapter and note it:
+
+  ```bash
+  uv run --no-project --python 3.12 --with pyserial==3.5 \
+    python -m serial.tools.list_ports -v
+  ```
+
+  The STLINK-V3SET VCP shows USB `VID:PID 0483:374F` and enumerates as
+  `/dev/cu.usbmodemXXXX`. The scripts auto-detect it by VID:PID, so you do not
+  hard-code the name; `DEVICE=` / `--port` overrides it.
+- Confirm the robot has no route to the internet (step 1).
+
+Serial enumeration alone does **not** prove a working UART link — the proof is
+a boot log (step 2).
+
+## 1. Isolate the robot from the internet
+
+The robot needs no network at all for the UART login, so it can stay fully
+offline until the firmware dump. If it is already joined to Wi-Fi, block its
+WAN access with a default-deny rule rather than a DNS blocklist (Ecovacs
+endpoints vary by firmware and region):
+
+```text
+X1 VLAN / SSID
+    +--> Mac / backup host       ALLOW
+    +--> local DHCP/DNS          ALLOW (if needed)
+    +--> internet / WAN          DROP
+    +--> other LAN segments      DROP
+```
+
+## 2. Identify the UART
+
+1. Robot off, adapter TX **not** connected yet.
+2. With the multimeter in continuity mode, find GND on the debug header against
+   the metal shield of the micro-USB connector, and connect it to the adapter
+   GND. On the X1 Plus this is the micro-USB-side pin (*verify on your OMNI*).
+3. Connect **only** the adapter RX to the suspected SoC TX (passive, receive
+   only). Open the console:
+
+   ```bash
+   make x1-console                 # auto-detect the STLINK VCP
+   make x1-console DEVICE=/dev/cu.usbmodemXXXX
+   ```
+
+4. Power the robot on. On the right line you see a 115200 8N1 boot log
+   (Horizon `HR-ROM` / U-Boot / Linux 4.14.x) ending at a `login:` prompt.
+   Garbage characters mean the baud rate or GND is wrong; a plausible but
+   non-Linux stream is probably a secondary MCU TX — try the other candidate,
+   still passively.
+5. Only once the Linux-console TX is confirmed: power off, then connect the
+   adapter TX to the SoC RX.
+
+Console capture is **off by default** because the boot log can print the serial
+number. If you must record, `make x1-console LOG=1` writes a capture outside
+the repository and warns you; do not record the password-entry phase.
+
+## 3. Derive the root password
+
+Ecovacs derives the root password deterministically from device identity
+(CVE-2024-11147). The serial number is a **20-character alphanumeric** string —
+verify it against the device label.
+
+- **Preferred — offline, fully local:** derive the password offline using the
+  **confirmed X1 OMNI class parameter**, validated against a known-good OMNI
+  result. Do **not** reuse the X1-Plus class token `n4gstt` unverified. No
+  derivation script ships in this repository until the OMNI algorithm is
+  confirmed, so for now this is a manual step.
+- **Fallback only:** Dennis Giese's calculator at
+  `https://builder.dontvacuum.me/ecopassword.php`, run on a **separate host**
+  (never from the robot's network). Note that this **sends the serial number
+  to a third-party service**; prefer the offline path.
+
+Store the password in an encrypted local note; it is device-specific.
+
+## 4. Log in as root
+
+Use the interactive helper (it drives the `login:` / `Password:` prompts, which
+matters for passwords containing `+`, `/` or `=` that paste unreliably):
+
+```bash
+make x1-login                       # auto-detect the STLINK VCP
+make x1-login DEVICE=/dev/cu.usbmodemXXXX
+```
+
+It asks for the password with `getpass` (never on the command line), logs in as
+`root`, then hands over an interactive serial shell (quit with `Ctrl-]`). No
+characters echo while you type the password — that is normal.
+
+Then run only read-only commands and keep the output (step 5):
+
+```sh
+id
+whoami
+uname -a
+cat /proc/cmdline
+cat /proc/mtd
+cat /etc/fw.manifest 2>/dev/null
+mount
+df -h
+ubinfo -a 2>/dev/null
+```
+
+Expect `uid=0(root)`, AArch64 / Linux 4.14.x, a read-only SquashFS root and
+UBI/MTD partitions.
+
+## 5. Inventory and role-to-device mapping (mandatory artifact)
+
+Save `/proc/mtd`, `ubinfo -a`, `mount` and the full boot log, then map the
+**roles** you will back up to the actual device paths on *your* robot:
+
+| Role | Typical device (X1 Plus — *verify on your OMNI*) |
+|---|---|
+| `rootfs` | `/dev/ubi0_0` (read-only SquashFS root) |
+| `sysinfo` | `/dev/ubi2_0` (serial, device id, MQTT secrets — sensitive) |
+| `bootloader` | `/dev/mtd0` |
+| `uboot` | `/dev/mtd1` |
+
+Only paths you confirmed from this inventory go into the backup — a differing
+firmware or hardware revision must not be assumed into the X1-Plus layout. Note
+that full restorability may also depend on kernel, model and other MTD/UBI
+regions; **four images do not back up the whole device** (see step 8).
+
+## 6. Wi-Fi provisioning for the dump
+
+A UART root login needs no network, but the firmware dump streams over TCP, so
+the robot must be reachable on an isolated LAN. Pick the case that applies:
+
+```text
+(a) Robot already has a working Wi-Fi config
+      -> reuse that SSID in the isolated VLAN, drop WAN at the firewall.
+
+(b) No Wi-Fi config yet
+      -> do NOT assume the normal first-time setup works offline; establish a
+         provably-working local provisioning from the root shell first.
+
+(c) No local network possible
+      -> the UART transport is NOT implemented in Milestone 1. The firmware
+         dump cannot be completed with these tools in that case. (A future,
+         sequenced-and-checksummed serial transfer could fill this gap; an
+         unchecked base64 console capture is not a verified image.)
+```
+
+## 7. Verified logical firmware backups
+
+**First, a BusyBox `nc` smoke transfer.** The `dd | nc` flow is X1-Plus-proven
+but unverified on the OMNI's BusyBox `nc`, so confirm its EOF/exit behaviour
+with a small, non-confidential transfer before any real image:
+
+```bash
+make x1-backup ROBOT=<robot-ip> ROLE=test EXPECT_SIZE=1048576
+# On the robot, when prompted:
+#   dd if=/dev/zero bs=1M count=1 | nc -l -p 9000
+```
+
+Then back up each mapped role. `make x1-backup` prints the exact robot-side
+command (the size and md5 come from the same device file as the `dd`), connects
+to the robot, verifies the received size and md5 against the on-device values,
+records a sha256, and only then promotes the image:
+
+```bash
+# rootfs (a UBI volume: wc -c reads the real length)
+make x1-backup ROBOT=<robot-ip> ROLE=rootfs DEV=/dev/ubi0_0 \
+  EXPECT_MD5=<md5-from-robot> EXPECT_SIZE=<bytes-from-robot>
+```
+
+On the robot, for a UBI volume:
+
+```sh
+md5sum /dev/ubi0_0
+wc -c < /dev/ubi0_0
+dd if=/dev/ubi0_0 bs=1M | nc -l -p 9000
+```
+
+and for an MTD partition:
+
+```sh
+md5sum /dev/mtd0
+cat /sys/class/mtd/mtd0/size
+dd if=/dev/mtd0 bs=1M | nc -l -p 9000
+```
+
+Back up `rootfs`, `sysinfo`, `bootloader` and `uboot`. Images and the
+`SHA256SUMS.txt` manifest land in `${X1_BACKUP_DIR:-$HOME/X1-backup/<date>}`
+with mode `0600`, **outside this repository** (the receiver refuses an in-repo
+path). A short or interrupted transfer is left as a clearly-invalid `.img.part`
+and never becomes a `.img`.
+
+**`sysinfo` is highly sensitive** (serial, device id, MQTT secrets): keep it
+encrypted, never upload it, never attach it to an issue.
+
+## 8. Backup limitations and recovery prerequisites
+
+Know exactly what these images are:
+
+| Tier | Command | What it is |
+|---|---|---|
+| Logical UBI | `dd /dev/ubiX_Y` | the volume's contents only — **no** NAND OOB, bad-block or metadata |
+| Raw MTD | `dd /dev/mtdN` | one partition's main area; plain `dd` omits OOB (use `nanddump --oob` for that) |
+| Full physical NAND | per-MTD `nanddump` | **even this is not automatically** a bit-identical whole-chip image — it also needs the NAND-controller/ECC handling, bad-block strategy and dump format documented |
+
+The Milestone 1 set enables a **U-Boot RootFS reflash** in M2, **not** a
+bare-metal NAND restore, and recovery hinges on an intact, reachable
+bootloader (there is no equal-size A/B RootFS on the documented device).
+
+## 9. U-Boot recovery reachability (read-only)
+
+Before any future flash you must be able to recover. As a read-only check,
+confirm you can interrupt the boot and reach the U-Boot prompt, and note the
+`bootdelay`. **Run no write command here.** The ability to interrupt at
+`bootdelay=0` is not guaranteed on every variant (it failed on one X1 Plus), so
+*verify on your OMNI*. This check is optional in Milestone 1 but **mandatory
+before any Milestone 2 flash**.
+
+## 10. Confidentiality
+
+Boot logs, console captures and inventory output can all contain the serial
+number, device id and secrets. Treat them as confidential: the helpers use
+`umask 077`, create directories `0700` and images `0600`, and keep everything
+**outside this repository**. Never paste a full UART log or a `sysinfo` image
+into a GitHub issue or a bug report — redact first.
+
+## Milestone 1 acceptance criteria
+
+| Criterion | Required |
+|---|---|
+| Robot has no WAN access | Yes |
+| UART signals electrically verified on the actual X1 OMNI | Yes |
+| Root shell with `uid=0` confirmed | Yes |
+| Hardware, firmware, MTD/UBI layout + role-to-device map documented | Yes |
+| Original RootFS backed up, size + md5 compared to the device | Yes |
+| SYSINFO, bootloader and U-Boot backed up | Yes |
+| Size and hash of each image proven | Yes |
+| Images and logs archived confidentially, outside the repository | Yes |
+| No active flash-write command executed | Yes |
+| U-Boot recovery access proven | Mandatory at the latest before M2 |
+| Locally-running Valetudo instance | Not M1 |
+
+## Milestone 2 handoff (not covered here)
+
+Persistence comes next: build a modified SquashFS (static AArch64 Dropbear or
+Valetudo components), stage it in `/data`, and write it to the `rootfs` UBI
+volume **from U-Boot** (`ubiupdatevol` on the active root fails with `EBUSY`),
+verifying the hash before and after. Then the X1-specific
+`GrahamKowalski/valetudo-ecovacs-x1` fork, then the Home Assistant integration.
+None of that happens until Milestone 1 is complete and the backups verify.
+
+## Troubleshooting
+
+| Symptom | Likely cause | Action |
+|---|---|---|
+| No UART output at all | wrong GND/TX, wrong device path | re-measure GND, stay RX-only, re-check the port |
+| Only garbage characters | wrong baud rate or GND | confirm 115200 8N1 and a solid GND |
+| Readable but non-Linux text | hit a secondary MCU TX | try the other TX candidate, passively |
+| Console hangs after connecting | hardware flow control on in minicom | `Ctrl-A O` -> Serial port setup -> F = No |
+| `root` accepted, password rejected | wrong serial/class token, or paste issue | re-check the serial, use `make x1-login` |
+| Password characters do not echo | normal terminal behaviour | nothing — keep typing |
+| Backup aborts, `.img.part` left behind | short/interrupted transfer | it is intentionally invalid; re-run the dump |
+| `wc -c` / size mismatch on a UBI volume | size read from the wrong source | read `wc -c < <dev>` from the same device as `dd` |
+| `ubiupdatevol` returns `EBUSY` | that is the active RootFS | do not force it — that is Milestone 2 via U-Boot |
+
+## Sources
+
+- `GrahamKowalski/ecovacs-x1-research` — root/dump notes (X1 Plus) and the
+  deployment runbook.
+- `itsjfx/ecovacs-hacking/x1_omni.md` — X1 OMNI UART, serial and RootFS
+  observations.
+- Dennis Giese, DEF CON 32 "Reverse Engineering and Hacking Ecovacs Robots",
+  and the `dontvacuum.me` password calculator.
+- ST UM2448, STLINK-V3SET user manual (CN3 / MB1440 pinout).
