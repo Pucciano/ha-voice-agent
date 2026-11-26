@@ -41,6 +41,14 @@ header, and the OMNI debug image may be rotated 180° versus the X1 Plus
 diagrams. Every value borrowed from the X1 Plus below is marked *verify on your
 OMNI*.
 
+**Confirmed on this device (boot log, 2026-11-26):** Horizon Robotics X3 / Hobot
+XJ3, device type `1vxt52`, machine `zj2102-x3-`, firmware ARM 2.3.9 / hardware
+0.0.1, U-Boot 2018.09 (2022-03-03), Linux 4.14.74 AArch64, ~1 GiB LPDDR4, a 512
+MiB ESMT SPI-NAND (4096-byte page, 256 KiB block), RootFS SquashFS on
+`/dev/ubiblock0_0`, and the `deboot login:` prompt. The OMNI values below are
+now this unit's own — still re-check them against your own `ubinfo -a` before
+backing up.
+
 ## Scope and safety
 
 In scope: internet isolation, UART identification, root login, read-only
@@ -221,16 +229,31 @@ UBI/MTD partitions.
 Save `/proc/mtd`, `ubinfo -a`, `mount` and the full boot log, then map the
 **roles** you will back up to the actual device paths on *your* robot:
 
-| Role | Typical device (X1 Plus — *verify on your OMNI*) |
+Confirmed MTD layout on this X1 OMNI (boot log — re-check with `cat /proc/mtd`):
+
+| MTD | Label | Size |
+|---|---|---|
+| mtd0 | bootloader | 5 MiB |
+| mtd1 | uboot | 3.5 MiB |
+| mtd2 | sys | 5 MiB |
+| mtd3 | boot | 15 MiB |
+| mtd4 | boot_b | 15 MiB |
+| mtd5 | system | 110 MiB |
+| mtd6 | system_b | 30 MiB |
+| mtd7 | model | 150 MiB |
+| mtd8 | userdata | 178.5 MiB |
+
+Role-to-device map for the backup (confirm with `ubinfo -a` as root):
+
+| Role | Device on this X1 OMNI |
 |---|---|
-| `rootfs` | `/dev/ubi0_0` (read-only SquashFS root) |
+| `rootfs` | `/dev/ubi0_0` (SquashFS; `ubiblock0_0` is the read-only view; UBI `ubi0` on mtd5 `system`) |
 | `sysinfo` | `/dev/ubi2_0` (serial, device id, MQTT secrets — sensitive) |
 | `bootloader` | `/dev/mtd0` |
 | `uboot` | `/dev/mtd1` |
 
-Only paths you confirmed from this inventory go into the backup — a differing
-firmware or hardware revision must not be assumed into the X1-Plus layout. Note
-that full restorability may also depend on kernel, model and other MTD/UBI
+Only paths you confirmed from this inventory go into the backup. Note that full
+restorability may also depend on the kernel, `model` (mtd7) and other MTD/UBI
 regions; **four images do not back up the whole device** (see step 8).
 
 ## 6. Wi-Fi provisioning for the dump
@@ -313,7 +336,10 @@ Know exactly what these images are:
 
 The Milestone 1 set enables a **U-Boot RootFS reflash** in M2, **not** a
 bare-metal NAND restore, and recovery hinges on an intact, reachable
-bootloader (there is no equal-size A/B RootFS on the documented device).
+bootloader. On this unit `system` (mtd5, 110 MiB) and `system_b` (mtd6, 30 MiB)
+are **not** an equal-size A/B pair, so there is no like-for-like RootFS mirror
+to fall back on. For a later full physical image, `nanddump` needs this NAND's
+geometry: 512 MiB ESMT SPI-NAND, 4096-byte page, 256 KiB erase block.
 
 ## 9. U-Boot recovery reachability (read-only)
 
