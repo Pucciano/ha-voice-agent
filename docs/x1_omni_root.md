@@ -403,6 +403,12 @@ minimal set**:
   Each image is the main area plus OOB (page 4096 + 256 B spare = x17/16), and
   the nine data-only sizes sum to exactly 536870912 B (512 MiB), so nothing is
   truncated. The Mac-side `shasum -c SHA256SUMS.txt` verifies all nine.
+- **In-flash restore copy** — a byte-identical `rootfs_ubi0_0.img` also lives
+  in `userdata` at `/recovery/`. Loaded from U-Boot (`ubifsload`), its md5 over
+  83177472 B equals the Mac master's md5, which matches the on-device
+  `/dev/ubi0_0` sha256 — a three-way match. A RootFS restore can therefore run
+  from U-Boot alone (`ubi write`), with no network, as the last line before a
+  chip-off.
 
 Keep the whole set encrypted and outside the repository. `sys` (mtd2), `model`
 (mtd7) and `userdata` (mtd8) are device-specific and sensitive; because
