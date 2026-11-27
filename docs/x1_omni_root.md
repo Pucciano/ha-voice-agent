@@ -442,6 +442,16 @@ confirm you can interrupt the boot and reach the U-Boot prompt, and note the
 *verify on your OMNI*. This check is optional in Milestone 1 but **mandatory
 before any Milestone 2 flash**.
 
+Confirmed on this unit: the boot interrupts to the `Hobot>` prompt (Horizon
+U-Boot). From there the UBI/UBIFS stack reads correctly (`ubi part`, `ubi
+info`, `ubifsmount`, `ubifsls` — `userdata` reports 256 KiB PEB / 253952-byte
+LEB, 0 bad blocks), so the M2 reflash path — `ubi write` into the `rootfs`
+volume, checked with `md5sum`/`crc32` in DDR — is available, as are cloud-free
+load paths (`tftpboot`/`tput`, USB `ums`/`dfu`/`ufu`, serial `loady`,
+`ext4load`/`fatload`). Still to read from `printenv`/`bootargs` before M2: the
+exact `bootdelay` and whether `avb`/`avb_verify` is enforced (it would reject a
+modified RootFS). Every command run here was read-only.
+
 ## 10. Confidentiality
 
 Boot logs, console captures and inventory output can all contain the serial
@@ -463,7 +473,7 @@ into a GitHub issue or a bug report — redact first.
 | Size and hash of each image proven | Yes | Met — sizes sum to 512 MiB; manifest verified |
 | Images and logs archived confidentially, outside the repository | Yes | Met — outside the repo, `0600` |
 | No active flash-write command executed | Yes | Met |
-| U-Boot recovery access proven | Mandatory at the latest before M2 | **Pending** — step 9 not yet run |
+| U-Boot recovery access proven | Mandatory at the latest before M2 | Met — `Hobot>` prompt reached; `bootdelay`/AVB still to read from `printenv` |
 | Locally-running Valetudo instance | Not M1 | n/a |
 
 ## Milestone 2 handoff (not covered here)
