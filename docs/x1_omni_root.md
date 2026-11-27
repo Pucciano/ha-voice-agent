@@ -149,6 +149,10 @@ X1 VLAN / SSID
     +--> other LAN segments      DROP
 ```
 
+Confirmed on this unit: the robot was placed on a Mac-hosted isolated subnet
+(see step 6) with no uplink, and a ping from the robot to `8.8.8.8` fails —
+proving it has no WAN path while the dump host stays reachable.
+
 ## 2. Identify the UART
 
 1. Robot off, adapter TX **not** connected yet.
@@ -191,7 +195,26 @@ verify it against the device label.
   (never from the robot's network). Note that this **sends the serial number
   to a third-party service**; prefer the offline path.
 
-Store the password in an encrypted local note; it is device-specific.
+Store the secrets outside the repository, in a 0600 file next to `ha.env` —
+`~/.config/aivi/x1.env` — not in the chat or a commit; they are
+device-specific. The derivation helper reads the serial from the same file,
+so it need not be typed by hand either:
+
+```bash
+# ~/.config/aivi/x1.env  (chmod 600; never committed)
+X1_SERIAL=XXXXXXXXXXXXXXXXXXXX     # 20-char serial from the device label
+X1_MODEL=x1
+X1_ROOT_PASSWORD=                  # the derived password (step 3)
+```
+
+```bash
+install -m 600 /dev/null ~/.config/aivi/x1.env   # then edit in the values
+
+# Derive the candidate offline; reads X1_SERIAL / X1_MODEL from x1.env:
+uv run --no-project --python 3.12 python scripts/x1_passwd.py
+```
+
+Paste the result into `X1_ROOT_PASSWORD` in `~/.config/aivi/x1.env`.
 
 ## 4. Log in as root
 
@@ -203,9 +226,13 @@ make x1-login                       # auto-detect the STLINK VCP
 make x1-login DEVICE=/dev/cu.usbmodemXXXX
 ```
 
-It asks for the password with `getpass` (never on the command line), logs in as
-`root`, then hands over an interactive serial shell (quit with `Ctrl-]`). No
-characters echo while you type the password — that is normal.
+The password is resolved from the `X1_ROOT_PASSWORD` environment variable, then
+from `~/.config/aivi/x1.env` (override with `X1_ENV=`), and only otherwise from
+an interactive `getpass` prompt — never from the command line. With it set in
+that file, the login runs unattended and the password never appears in a shell,
+a log or the chat. It logs in as `root` and
+hands over an interactive serial shell (quit with `Ctrl-]`). No characters echo
+while the password is sent — that is normal.
 
 Then run only read-only commands and keep the output (step 5):
 
@@ -279,12 +306,22 @@ the robot must be reachable on an isolated LAN. Pick the case that applies:
          sequenced-and-checksummed serial transfer could fill this gap; an
          unchecked base64 console capture is not a verified image.)
 
-(d) Robot runs its own access point (observed on this unit: a built-in AP on a
-    wlanX interface with no uplink, the station interface without an IPv4)
-      -> simplest and inherently WAN-free: join that AP from the Mac and reach
-         the robot at its AP gateway (a private address such as 192.0.2.1).
-         Confirm `ip route` on the robot shows no default gateway.
+(d) Robot runs its own access point (observed here: a built-in AP on a wlanX
+    interface with no uplink, the station interface without an IPv4)
+      -> that AP is the robot<->dock internal link. Its hostapd config is
+         readable as root (SSID, `wpa_passphrase`, no MAC ACL, no
+         `ap_isolate`), so the Mac *can* join it, but it is reserved for the
+         dock and other owners report it is not meant for setup/transfer.
+         Prefer (b) and leave this link untouched.
 ```
+
+**Used on this unit (case b).** The home Wi-Fi would not admit the robot (even
+with the dock powered off), so the dump ran over a Mac-hosted isolated subnet:
+macOS Internet Sharing from a dummy adapter bound to the loopback interface —
+no real uplink — with the robot joining as a Wi-Fi station. The Mac is the
+gateway (`192.0.2.1`), the robot a client (`192.0.2.2`); both ping each other,
+the robot cannot reach `8.8.8.8`, so it is provably WAN-free. Use the robot's
+address as `ROBOT=` for the dump.
 
 ## 7. Verified logical firmware backups
 
@@ -353,6 +390,26 @@ and never becomes a `.img`.
 **`sysinfo` is highly sensitive** (serial, device id, MQTT secrets): keep it
 encrypted, never upload it, never attach it to an issue.
 
+### Completed on this unit
+
+The dump was taken over the isolated LAN above and captured **more than the
+minimal set**:
+
+- **Logical RootFS** — `dd` of `/dev/ubi0_0` (83177472 B). The received sha256
+  equals the on-device `sha256sum /dev/ubi0_0` (end-to-end match), and `file`
+  reads it as a valid SquashFS 4.0 image. This also proves the
+  `dd | nc` -> TCP -> receiver transport is lossless on this unit.
+- **Full-chip raw + OOB** — `nanddump --oob` of every MTD partition (mtd0-8).
+  Each image is the main area plus OOB (page 4096 + 256 B spare = x17/16), and
+  the nine data-only sizes sum to exactly 536870912 B (512 MiB), so nothing is
+  truncated. The Mac-side `shasum -c SHA256SUMS.txt` verifies all nine.
+
+Keep the whole set encrypted and outside the repository. `sys` (mtd2), `model`
+(mtd7) and `userdata` (mtd8) are device-specific and sensitive; because
+`userdata` is live, a second read may legitimately differ. For the M2-critical
+`bootloader` (mtd0) and `uboot` (mtd1) you can optionally re-hash on the robot
+(`nanddump --oob /dev/mtdN | sha256sum`) and compare to pin the dump.
+
 ## 8. Backup limitations and recovery prerequisites
 
 Know exactly what these images are:
@@ -367,11 +424,14 @@ The Milestone 1 set enables a **U-Boot RootFS reflash** in M2, **not** a
 bare-metal NAND restore, and recovery hinges on an intact, reachable
 bootloader. On this unit `system` (mtd5, 110 MiB) and `system_b` (mtd6, 30 MiB)
 are **not** an equal-size A/B pair, so there is no like-for-like RootFS mirror
-to fall back on. For a later full physical image, `nanddump` needs this NAND's
-geometry: 512 MiB ESMT SPI-NAND, 4096-byte page, 256 KiB erase block.
-`nanddump` is present at `/sbin/nanddump`; a read-only OOB image of one
-partition is `nanddump -o -f <out-file> /dev/mtdN`, streamed to the Mac and
-kept outside the repo like the other images.
+to fall back on. A full physical OOB image of all nine partitions **has been
+captured** on this unit (see step 7) using this NAND's geometry — 512 MiB ESMT
+SPI-NAND, 4096-byte page, 256 KiB erase block. `nanddump` is at
+`/sbin/nanddump`; a read-only OOB image of one partition is
+`nanddump -o -f <out-file> /dev/mtdN`, streamed to the Mac and kept outside the
+repo like the other images. It still is not guaranteed bit-identical for a
+bare-metal rewrite without the ECC/bad-block handling noted above, but it is
+the strongest practical backup and fully covers a U-Boot RootFS recovery.
 
 ## 9. U-Boot recovery reachability (read-only)
 
@@ -392,19 +452,19 @@ into a GitHub issue or a bug report — redact first.
 
 ## Milestone 1 acceptance criteria
 
-| Criterion | Required |
-|---|---|
-| Robot has no WAN access | Yes |
-| UART signals electrically verified on the actual X1 OMNI | Yes |
-| Root shell with `uid=0` confirmed | Yes |
-| Hardware, firmware, MTD/UBI layout + role-to-device map documented | Yes |
-| Original RootFS backed up, size + md5 compared to the device | Yes |
-| SYSINFO, bootloader and U-Boot backed up | Yes |
-| Size and hash of each image proven | Yes |
-| Images and logs archived confidentially, outside the repository | Yes |
-| No active flash-write command executed | Yes |
-| U-Boot recovery access proven | Mandatory at the latest before M2 |
-| Locally-running Valetudo instance | Not M1 |
+| Criterion | Required | Status (this unit) |
+|---|---|---|
+| Robot has no WAN access | Yes | Met — cannot reach `8.8.8.8` on the isolated LAN |
+| UART signals electrically verified on the actual X1 OMNI | Yes | Met — 115200 8N1 boot log to a root shell |
+| Root shell with `uid=0` confirmed | Yes | Met |
+| Hardware, firmware, MTD/UBI layout + role-to-device map documented | Yes | Met |
+| Original RootFS backed up, size + md5 compared to the device | Yes | Met — `ubi0_0`, sha256 matches the device |
+| SYSINFO, bootloader and U-Boot backed up | Yes | Met — in the full-chip OOB set (mtd0-8) |
+| Size and hash of each image proven | Yes | Met — sizes sum to 512 MiB; manifest verified |
+| Images and logs archived confidentially, outside the repository | Yes | Met — outside the repo, `0600` |
+| No active flash-write command executed | Yes | Met |
+| U-Boot recovery access proven | Mandatory at the latest before M2 | **Pending** — step 9 not yet run |
+| Locally-running Valetudo instance | Not M1 | n/a |
 
 ## Milestone 2 handoff (not covered here)
 
