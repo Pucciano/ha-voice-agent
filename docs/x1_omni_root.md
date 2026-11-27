@@ -43,9 +43,10 @@ OMNI*.
 
 **Confirmed on this device (boot log, 2026-11-26):** Horizon Robotics X3 / Hobot
 XJ3, device type `1vxt52`, machine `zj2102-x3-`, firmware ARM 2.3.9 / hardware
-0.0.1, U-Boot 2018.09 (2022-03-03), Linux 4.14.74 AArch64, ~1 GiB LPDDR4, a 512
-MiB ESMT SPI-NAND (4096-byte page, 256 KiB block), RootFS SquashFS on
-`/dev/ubiblock0_0`, and the `deboot login:` prompt. The OMNI values below are
+0.0.1, U-Boot 2018.09 (2022-03-03), Linux 4.14.74 AArch64 on a quad Cortex-A53 (`hobot,x3-soc`, `Hardware: ECOVACS
+X3`), ~1 GiB LPDDR4, a 512 MiB ESMT SPI-NAND with **on-die ECC** (4096-byte
+page, 256 B OOB, 256 KiB block), RootFS SquashFS on `/dev/ubiblock0_0` (kernel
+`ubi.mtd=5 rootfstype=squashfs`), and the `deboot login:` prompt. The OMNI values below are
 now this unit's own — still re-check them against your own `ubinfo -a` before
 backing up.
 
@@ -435,9 +436,17 @@ captured** on this unit (see step 7) using this NAND's geometry — 512 MiB ESMT
 SPI-NAND, 4096-byte page, 256 KiB erase block. `nanddump` is at
 `/sbin/nanddump`; a read-only OOB image of one partition is
 `nanddump -o -f <out-file> /dev/mtdN`, streamed to the Mac and kept outside the
-repo like the other images. It still is not guaranteed bit-identical for a
-bare-metal rewrite without the ECC/bad-block handling noted above, but it is
-the strongest practical backup and fully covers a U-Boot RootFS recovery.
+repo like the other images. `mtdinfo -a` re-confirms the geometry (min I/O
+4096, OOB 256, 256 KiB block) and that the four gluebi UBI mirrors (mtd9-12)
+match the volume sizes. Crucially the MTD layer reports `ecc_strength=0` /
+`ecc_step_size=0` on every NAND partition: the ESMT chip does **on-die ECC**,
+so `nanddump` already reads corrected data and the OOB image holds the user
+spare, not host parity. That de-risks the chip-off worst case — a SPI-NAND
+programmer configured for this ESMT 512 MiB part (4096 B page, 256 B OOB, 256
+KiB block, on-die ECC) reads the same bytes as these images. It is still not a
+turnkey bare-metal clone (the exact ESMT part ID and any raw-array read would
+need the datasheet), but it is the strongest practical backup and fully covers
+a U-Boot RootFS recovery.
 
 ## 9. U-Boot recovery reachability (read-only)
 
