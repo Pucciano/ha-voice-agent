@@ -186,11 +186,10 @@ Ecovacs derives the root password deterministically from device identity
 (CVE-2024-11147). The serial number is a **20-character alphanumeric** string —
 verify it against the device label.
 
-- **Preferred — offline, fully local:** derive the password offline using the
-  **confirmed X1 OMNI class parameter**, validated against a known-good OMNI
-  result. Do **not** reuse the X1-Plus class token `n4gstt` unverified. No
-  derivation script ships in this repository until the OMNI algorithm is
-  confirmed, so for now this is a manual step.
+- **Preferred — offline, fully local:** `scripts/x1_passwd.py` derives the
+  password offline from the serial and model id (the command is below), so the
+  workflow stays fully local. It does **not** reuse the X1-Plus class token
+  `n4gstt`; its class parameter is validated against a known-good OMNI result.
 - **Fallback only:** Dennis Giese's calculator at
   `https://builder.dontvacuum.me/ecopassword.php`, run on a **separate host**
   (never from the robot's network). Note that this **sends the serial number
