@@ -22,6 +22,24 @@ class PortError(Exception):
     """The STLINK Virtual COM Port could not be resolved."""
 
 
+def read_env_file(path):
+    """Read KEY=VALUE lines from a shell/compose env file into a dict.
+
+    Blank lines, comments and lines without "=" are skipped, an optional
+    "export " prefix is stripped, and values may be single- or double-
+    quoted. split("=", 1) keeps the =, + and / of a base64 value intact.
+    """
+
+    values = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.removeprefix("export ").split("=", 1)
+        values[key.strip()] = value.strip().strip("'\"")
+    return values
+
+
 def _list_ports():
     """Return the pyserial port entries; pyserial is imported lazily."""
 

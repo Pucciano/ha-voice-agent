@@ -32,3 +32,34 @@ def test_rejected_password_raises():
 def test_timeout_without_prompt_raises():
     with pytest.raises(login.LoginError):
         run_login([b"booting the kernel..."], timeout=0.2)
+
+
+def test_password_from_environment_wins(monkeypatch, tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("X1_ROOT_PASSWORD=from-file\n", encoding="utf-8")
+    monkeypatch.setenv("X1_ROOT_PASSWORD", "from-env")
+    assert login.resolve_password(env_file) == "from-env"
+
+
+def test_password_falls_back_to_env_file(monkeypatch, tmp_path):
+    monkeypatch.delenv("X1_ROOT_PASSWORD", raising=False)
+    env_file = tmp_path / ".env"
+    # A real derived password contains base64 padding and + / characters.
+    env_file.write_text('X1_ROOT_PASSWORD="ab+c/d=="\n', encoding="utf-8")
+    assert login.resolve_password(env_file) == "ab+c/d=="
+
+
+def test_password_none_when_unset(monkeypatch, tmp_path):
+    monkeypatch.delenv("X1_ROOT_PASSWORD", raising=False)
+    assert login.resolve_password(tmp_path / "absent.env") is None
+
+
+def test_env_file_ignores_comments_and_other_keys(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "# comment\nHA_TOKEN=abc\nexport X1_ROOT_PASSWORD=sekret\n",
+        encoding="utf-8",
+    )
+    values = login.read_env_file(env_file)
+    assert values["X1_ROOT_PASSWORD"] == "sekret"
+    assert values["HA_TOKEN"] == "abc"

@@ -2,12 +2,18 @@
 
 Opens the STLINK-V3SET Virtual COM Port at 115200 8N1, waits for the
 login and password prompts, sends the root credentials, and then hands
-over a fully interactive serial terminal (press Ctrl-] to quit). The
-password is read with getpass and never appears in argv, the environment
-or a log. Root passwords with +, / or = paste unreliably in a plain
-terminal, which is why this helper drives the prompts programmatically.
-See docs/x1_omni_root.md.
+over a fully interactive serial terminal (press Ctrl-] to quit).
 
+The root password is resolved from the X1_ROOT_PASSWORD environment
+variable, then from an env file (default ~/.config/aivi/x1.env), and only
+as a last resort from an interactive getpass prompt. It never appears in
+argv or a log, and the env file lives outside the repository with 0600
+permissions, next to ha.env. That lets the login run unattended without
+the password ever being typed into a shell or a chat. Root passwords with
++, / or = paste unreliably in a plain terminal, which is why this helper
+drives the prompts programmatically. See docs/x1_omni_root.md.
+
+    # X1_ROOT_PASSWORD taken from the environment or ~/.config/aivi/x1.env:
     uv run --no-project --python 3.12 --with pyserial==3.5 \
         python scripts/x1_uart_login.py            # auto-detect the port
     uv run --no-project --python 3.12 --with pyserial==3.5 \
@@ -17,13 +23,18 @@ See docs/x1_omni_root.md.
 import argparse
 import getpass
 import os
+import pathlib
 import select
 import sys
 import time
 
-from x1_serial import PortError, find_stlink_port
+from x1_serial import PortError, find_stlink_port, read_env_file
 
 BAUD_RATE = 115200
+# Env file and variable the password is read from (environment wins).
+# The file lives outside the repository, 0600, next to ha.env.
+DEFAULT_ENV_FILE = pathlib.Path("~/.config/aivi/x1.env").expanduser()
+PASSWORD_ENV_VAR = "X1_ROOT_PASSWORD"
 # Ctrl-] leaves the interactive session, as in telnet and miniterm.
 ESCAPE = b"\x1d"
 LOGIN_TOKEN = b"login:"
@@ -35,6 +46,24 @@ FAILURE_TOKENS = (b"Login incorrect", b"login:")
 
 class LoginError(Exception):
     """The root login did not complete."""
+
+
+def resolve_password(env_file):
+    """Root password from the environment, then an env file; else None.
+
+    X1_ROOT_PASSWORD in the real environment wins over the file, so an
+    export or `make ... X1_ROOT_PASSWORD=...` overrides .env. A missing
+    env file is not an error (the password may come from elsewhere);
+    returns None when no source provides it, leaving the caller to prompt.
+    The password is never read from or written to the command line.
+    """
+
+    password = os.environ.get(PASSWORD_ENV_VAR)
+    if password:
+        return password
+    if env_file and env_file.exists():
+        return read_env_file(env_file).get(PASSWORD_ENV_VAR) or None
+    return None
 
 
 def wait_for_any(read_fn, tokens, timeout, echo=True):
@@ -135,6 +164,15 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="Serial device (default: auto-detect the STLINK VCP)",
     )
     parser.add_argument(
+        "--env-file",
+        type=pathlib.Path,
+        default=DEFAULT_ENV_FILE,
+        help=(
+            f"Env file read for {PASSWORD_ENV_VAR} when it is not in the "
+            "environment (default: ~/.config/aivi/x1.env; ignored if absent)"
+        ),
+    )
+    parser.add_argument(
         "--timeout",
         type=float,
         default=60.0,
@@ -153,7 +191,11 @@ def main(argv=None) -> int:
         print(str(error), file=sys.stderr)
         return 2
 
-    password = getpass.getpass("X1 root password: ")
+    password = resolve_password(args.env_file)
+    if password:
+        print(f"Using {PASSWORD_ENV_VAR} from the environment or env file.")
+    else:
+        password = getpass.getpass("X1 root password: ")
     try:
         port_obj = _open_serial(port)
     except OSError as error:

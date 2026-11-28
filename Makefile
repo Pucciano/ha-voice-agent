@@ -173,7 +173,10 @@ ww-evaluate:
 
 # Deebot X1 OMNI rooting, see docs/x1_omni_root.md. DEVICE overrides the
 # auto-detected STLINK Virtual COM Port; ROBOT is the vacuum's IP on the
-# isolated LAN. Milestone 1 reads and backs up only; it never flashes.
+# isolated LAN. x1-login reads the root password from X1_ROOT_PASSWORD in
+# the environment or X1_ENV (a 0600 file outside the repo, next to ha.env),
+# never the command line. Milestone 1 reads and backs up only; never flashes.
+X1_ENV ?= $(HOME)/.config/aivi/x1.env
 X1_LOGIN := uv run --no-project --python 3.12 --with pyserial==3.5 \
 	python scripts/x1_uart_login.py
 
@@ -181,7 +184,8 @@ x1-console:
 	scripts/x1_uart_console.sh $(if $(DEVICE),--port $(DEVICE)) $(if $(LOG),--log)
 
 x1-login:
-	$(X1_LOGIN) $(if $(DEVICE),--port $(DEVICE))
+	$(X1_LOGIN) $(if $(DEVICE),--port $(DEVICE)) \
+		$(if $(wildcard $(X1_ENV)),--env-file $(X1_ENV))
 
 x1-backup:
 	$(if $(ROBOT),,$(error Set ROBOT=<ip>))
