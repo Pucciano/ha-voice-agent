@@ -440,7 +440,10 @@ repo like the other images. `mtdinfo -a` re-confirms the geometry (min I/O
 match the volume sizes. Crucially the MTD layer reports `ecc_strength=0` /
 `ecc_step_size=0` on every NAND partition: the ESMT chip does **on-die ECC**,
 so `nanddump` already reads corrected data and the OOB image holds the user
-spare, not host parity. That de-risks the chip-off worst case — a SPI-NAND
+spare, not host parity. The per-partition health counters back this up — across
+mtd0-8 `corrected_bits`, `ecc_failures`, `bad_blocks` and `bbt_blocks` all read
+0, so every image was a clean read with no correctable or uncorrectable errors
+and no bad blocks to map out. That de-risks the chip-off worst case — a SPI-NAND
 programmer configured for this ESMT 512 MiB part (4096 B page, 256 B OOB, 256
 KiB block, on-die ECC) reads the same bytes as these images. It is still not a
 turnkey bare-metal clone (the exact ESMT part ID and any raw-array read would
@@ -465,6 +468,16 @@ load paths (`tftpboot`/`tput`, USB `ums`/`dfu`/`ufu`, serial `loady`,
 `ext4load`/`fatload`). Still to read from `printenv`/`bootargs` before M2: the
 exact `bootdelay` and whether `avb`/`avb_verify` is enforced (it would reject a
 modified RootFS). Every command run here was read-only.
+
+The serial `loady` path is now proven as an out-of-band restore transport. A
+4096-byte test file sent by YMODEM into DDR at `0x20000000` read back the same
+md5 as the Mac original (`## Total Size = 0x00001000`, `filesize=1000`), so an
+image can reach U-Boot RAM over the UART alone, with no network and independent
+of the isolated LAN. Two limits stand: only a 4 KiB payload is proven — the
+full 83 MiB RootFS over YMODEM would take roughly two hours at 115200 and is not
+yet tested — and no `ubi write` was run, so this confirms the *transport*, not
+an end-to-end restore. The transfer also logged `8 retries`; harmless here since
+the size and md5 both matched, but the cause is unexplained.
 
 ## 10. Confidentiality
 
