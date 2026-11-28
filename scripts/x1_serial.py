@@ -28,6 +28,10 @@ def read_env_file(path):
     Blank lines, comments and lines without "=" are skipped, an optional
     "export " prefix is stripped, and values may be single- or double-
     quoted. split("=", 1) keeps the =, + and / of a base64 value intact.
+
+    This is a deliberately simple KEY=VALUE reader, not a full shell or
+    dotenv parser: variable expansion, escape sequences and trailing
+    inline comments are not interpreted.
     """
 
     values = {}
@@ -50,15 +54,26 @@ def _list_ports():
 
 
 def matching_ports(ports=None):
-    """Return the device paths whose USB id is the STLINK VCP."""
+    """Return STLINK VCP device paths, preferring macOS callout devices.
+
+    macOS exposes both /dev/tty.* and /dev/cu.* for the same USB serial
+    interface. Prefer /dev/cu.* (the callout device for an outgoing
+    terminal) so the pair is not mistaken for two separate adapters. If
+    more than one callout device remains, find_stlink_port() still reports
+    the ambiguity rather than picking one.
+    """
 
     if ports is None:
         ports = _list_ports()
-    return [
-        port.device
-        for port in ports
-        if port.vid == STLINK_VID and port.pid == STLINK_PID
-    ]
+    matches = sorted(
+        {
+            port.device
+            for port in ports
+            if port.vid == STLINK_VID and port.pid == STLINK_PID
+        }
+    )
+    callout = [device for device in matches if device.startswith("/dev/cu.")]
+    return callout if callout else matches
 
 
 def find_stlink_port(ports=None) -> str:

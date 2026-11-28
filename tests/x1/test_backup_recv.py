@@ -18,9 +18,17 @@ def args(**overrides):
         "out_dir": None,
         "expect_size": 0,
         "expect_md5": "",
+        "expect_sha256": "",
     }
     base.update(overrides)
     return types.SimpleNamespace(**base)
+
+
+class _NoSock:
+    """A socket stand-in for receive() paths that never read bytes."""
+
+    def settimeout(self, _timeout):
+        """Accept the timeout call receive() makes before opening the file."""
 
 
 def test_happy_path_writes_image_and_manifest(tmp_path):
@@ -103,9 +111,51 @@ def test_inactivity_timeout(tmp_path):
     sock = socket.create_connection(("127.0.0.1", port))
     try:
         with pytest.raises(backup.BackupError):
-            backup.receive(sock, tmp_path / "x.part", inactivity_timeout=0.2)
+            backup.receive(
+                sock, tmp_path / "x.part", 1 << 20, inactivity_timeout=0.2
+            )
     finally:
         sock.close()
+
+
+def test_existing_part_is_refused(tmp_path):
+    part = tmp_path / "rootfs.img.part"
+    part.write_bytes(b"stale")
+    with pytest.raises(backup.BackupError):
+        backup.receive(_NoSock(), part, expected_size=10)
+    assert part.read_bytes() == b"stale"
+
+
+def test_oversize_transfer_aborts(tmp_path):
+    payload = b"z" * 4096
+    port, _ = serve_once(payload)
+    with pytest.raises(backup.BackupError):
+        backup.run(
+            args(
+                port=port,
+                out_dir=str(tmp_path),
+                expect_size=1024,
+                expect_md5=hashlib.md5(payload).hexdigest(),
+            )
+        )
+    assert not (tmp_path / "rootfs.img").exists()
+    assert (tmp_path / "rootfs.img.part").exists()
+
+
+def test_sha256_mismatch_leaves_invalid_part(tmp_path):
+    payload = b"w" * 512
+    port, _ = serve_once(payload)
+    with pytest.raises(backup.BackupError):
+        backup.run(
+            args(
+                port=port,
+                out_dir=str(tmp_path),
+                expect_size=len(payload),
+                expect_sha256="0" * 64,
+            )
+        )
+    assert not (tmp_path / "rootfs.img").exists()
+    assert (tmp_path / "rootfs.img.part").exists()
 
 
 def test_check_peer_rejects_wrong_ip():

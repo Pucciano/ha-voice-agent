@@ -10,6 +10,12 @@ set -euo pipefail
 #   scripts/x1_uart_console.sh                 # auto-detect the port
 #   scripts/x1_uart_console.sh --port /dev/cu.usbmodemXXXX
 #   scripts/x1_uart_console.sh --log           # record (confidential)
+#
+# Recovery transport: U-Boot can also receive an image into RAM over YMODEM
+# with "loady" (e.g. `loady 0x20000000 115200`, verified with `md5sum`). A
+# small transfer from macOS through minicom + lsb was confirmed by md5. This
+# only loads RAM; it does not write NAND. A full rootfs transfer over YMODEM
+# has not been tested. See docs/x1_omni_root.md.
 
 umask 077
 
@@ -50,7 +56,8 @@ if [[ -z "${PORT}" ]]; then
   fi
 fi
 
-# -b baud, -8 eight bits, -o no modem init, -D device.
+# -b baud, -8 eight bits, -o skip modem init (NOT flow control; that stays
+# in the minicom config), -D device.
 MINICOM_ARGS=(-b 115200 -8 -o -D "${PORT}")
 
 if [[ "${LOG}" -eq 1 ]]; then
@@ -65,7 +72,11 @@ if [[ "${LOG}" -eq 1 ]]; then
   MINICOM_ARGS+=(-C "${CAPTURE_FILE}")
 fi
 
-echo "Opening ${PORT} at 115200 8N1. Quit minicom with Ctrl-A then X." >&2
-echo "If the console hangs, disable hardware flow control:" >&2
-echo "  Ctrl-A O -> Serial port setup -> F (Hardware Flow Control: No)." >&2
+echo "Opening ${PORT} at 115200 8N1 (3.3 V UART, no flow control)." >&2
+echo "minicom's command key depends on the build/config: Ctrl-A by" >&2
+echo "default, ESC on some setups (this unit used ESC). Then:" >&2
+echo "  <cmd> O : configuration   <cmd> S : send a file (YMODEM)" >&2
+echo "  <cmd> X : quit minicom" >&2
+echo "If the console hangs, set Hardware Flow Control: No under" >&2
+echo "<cmd> O -> Serial port setup -> F, and Software Flow Control: No." >&2
 exec minicom "${MINICOM_ARGS[@]}"

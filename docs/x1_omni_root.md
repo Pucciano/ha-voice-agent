@@ -433,9 +433,11 @@ are **not** an equal-size A/B pair, so there is no like-for-like RootFS mirror
 to fall back on. A full physical OOB image of all nine partitions **has been
 captured** on this unit (see step 7) using this NAND's geometry — 512 MiB ESMT
 SPI-NAND, 4096-byte page, 256 KiB erase block. `nanddump` is at
-`/sbin/nanddump`; a read-only OOB image of one partition is
-`nanddump -o -f <out-file> /dev/mtdN`, streamed to the Mac and kept outside the
-repo like the other images. `mtdinfo -a` re-confirms the geometry (min I/O
+`/sbin/nanddump`; a full main + OOB image of one partition is
+`nanddump --oob -f <out-file> /dev/mtdN` (use `--omitoob` for the main area
+alone; add `--bb=padbad` to keep offsets if bad blocks ever appear — none on
+this unit), streamed to the Mac and kept outside the repo like the other
+images. `mtdinfo -a` re-confirms the geometry (min I/O
 4096, OOB 256, 256 KiB block) and that the four gluebi UBI mirrors (mtd9-12)
 match the volume sizes. Crucially the MTD layer reports `ecc_strength=0` /
 `ecc_step_size=0` on every NAND partition: the ESMT chip does **on-die ECC**,
@@ -522,7 +524,7 @@ None of that happens until Milestone 1 is complete and the backups verify.
 | Console hangs after connecting | hardware flow control on in minicom | `Ctrl-A O` -> Serial port setup -> F = No |
 | `root` accepted, password rejected | wrong serial/class token, or paste issue | re-check the serial, use `make x1-login` |
 | Password characters do not echo | normal terminal behaviour | nothing — keep typing |
-| Backup aborts, `.img.part` left behind | short/interrupted transfer | it is intentionally invalid; re-run the dump |
+| Backup aborts, `.img.part` left behind | short/interrupted transfer | it is intentionally invalid; remove the stale `.img.part`, then re-run the dump |
 | `wc -c` / size mismatch on a UBI volume | size read from the wrong source | read `wc -c < <dev>` from the same device as `dd` |
 | `ubiupdatevol` returns `EBUSY` | that is the active RootFS | do not force it — that is Milestone 2 via U-Boot |
 

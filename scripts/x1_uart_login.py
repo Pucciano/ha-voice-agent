@@ -25,6 +25,7 @@ import getpass
 import os
 import pathlib
 import select
+import stat
 import sys
 import time
 
@@ -62,8 +63,29 @@ def resolve_password(env_file):
     if password:
         return password
     if env_file and env_file.exists():
+        _check_env_file_perms(env_file)
         return read_env_file(env_file).get(PASSWORD_ENV_VAR) or None
     return None
+
+
+def _check_env_file_perms(env_file) -> None:
+    """Refuse a credential file others can read or that we do not own.
+
+    The file holds the root password, so the 0600 convention documented
+    above is enforced, not just suggested: group/other bits or foreign
+    ownership raise before the file is read.
+    """
+
+    info = env_file.stat()
+    if info.st_uid != os.getuid():
+        raise LoginError(
+            f"credential file {env_file} is not owned by the current user"
+        )
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        raise LoginError(
+            f"credential file {env_file} has unsafe permissions; expected "
+            "0600 or stricter (chmod 600)"
+        )
 
 
 def wait_for_any(read_fn, tokens, timeout, echo=True):
@@ -123,6 +145,11 @@ def _open_serial(port):
         parity="N",
         stopbits=1,
         timeout=0.1,
+        # The STLINK-V3SET VCP runs 3.3 V UART with no flow control; make
+        # that explicit so neither side waits on XON/XOFF or RTS/CTS.
+        xonxoff=False,
+        rtscts=False,
+        dsrdtr=False,
     )
 
 
@@ -191,7 +218,11 @@ def main(argv=None) -> int:
         print(str(error), file=sys.stderr)
         return 2
 
-    password = resolve_password(args.env_file)
+    try:
+        password = resolve_password(args.env_file)
+    except (LoginError, OSError) as error:
+        print(str(error), file=sys.stderr)
+        return 2
     if password:
         print(f"Using {PASSWORD_ENV_VAR} from the environment or env file.")
     else:

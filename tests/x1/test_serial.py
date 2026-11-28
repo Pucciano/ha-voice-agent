@@ -28,3 +28,11 @@ def test_multiple_matches_raise():
     )
     with pytest.raises(x1_serial.PortError):
         x1_serial.find_stlink_port(ports)
+
+
+def test_prefers_cu_over_tty_for_same_adapter():
+    ports = make_ports(
+        ("/dev/tty.usbmodem1", 0x0483, 0x374F),
+        ("/dev/cu.usbmodem1", 0x0483, 0x374F),
+    )
+    assert x1_serial.find_stlink_port(ports) == "/dev/cu.usbmodem1"

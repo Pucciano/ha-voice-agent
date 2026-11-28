@@ -46,7 +46,17 @@ def test_password_falls_back_to_env_file(monkeypatch, tmp_path):
     env_file = tmp_path / ".env"
     # A real derived password contains base64 padding and + / characters.
     env_file.write_text('X1_ROOT_PASSWORD="ab+c/d=="\n', encoding="utf-8")
+    env_file.chmod(0o600)
     assert login.resolve_password(env_file) == "ab+c/d=="
+
+
+def test_env_file_rejected_when_group_or_world_readable(monkeypatch, tmp_path):
+    monkeypatch.delenv("X1_ROOT_PASSWORD", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("X1_ROOT_PASSWORD=sekret\n", encoding="utf-8")
+    env_file.chmod(0o644)
+    with pytest.raises(login.LoginError):
+        login.resolve_password(env_file)
 
 
 def test_password_none_when_unset(monkeypatch, tmp_path):
