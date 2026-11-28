@@ -292,6 +292,10 @@ Further setup and operational guides live in the `docs/` directory:
 - `docs/microphone_levels.md` reads the microphone level history of a
   satellite: noise floor, the rhythm of the room, clipping, and what the
   level says about a single wake word detection.
+- `docs/x1_omni_root.md` is the Milestone 1 runbook for rooting the Ecovacs
+  Deebot X1 OMNI robot vacuum over its 3.3 V UART console (STLINK-V3SET) and
+  making verified firmware backups, as the basis for a cloud-free Valetudo and
+  Home Assistant integration. It reads and backs up only; it never flashes.
 
 ## Makefile helpers
 
@@ -322,6 +326,10 @@ make ww-import        # cut the recordings into clips
 make ww-features      # augmented spectrograms for training
 make ww-train         # train the quantized streaming model
 make ww-evaluate      # recall, false accepts and suggested cutoffs
+make x1-console DEVICE=/dev/cu.usbmodemXXXX   # open the X1 OMNI UART console
+make x1-login         # interactive root login over the X1 OMNI UART
+make x1-backup ROBOT=<ip> ROLE=rootfs DEV=/dev/ubi0_0 EXPECT_MD5=<hash> EXPECT_SIZE=<bytes>
+make x1-test          # X1 OMNI tooling tests
 ```
 
 ## Branch workflow
