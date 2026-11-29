@@ -6,7 +6,7 @@
 	sat-levels \
 	ww-setup ww-preview ww-samples ww-record ww-record-negative ww-pull \
 	ww-import ww-features ww-train ww-evaluate \
-	x1-console x1-login x1-backup x1-test
+	x1-console x1-login x1-backup x1-ssh x1-push x1-test
 
 ESPHOME_VERSION := 2026.9.0
 ESPHOME := uvx --from esphome==$(ESPHOME_VERSION) esphome
@@ -196,6 +196,21 @@ x1-backup:
 		$(if $(EXPECT_SIZE),--expect-size $(EXPECT_SIZE)) \
 		$(if $(PORT),--port $(PORT)) \
 		$(if $(OUT_DIR),--out-dir $(OUT_DIR))
+
+# Milestone 2 (docs/x1_omni_m2.md): work over the already-working key-only SSH.
+# SSH parameters resolve via scripts/x1_ssh_env.sh (X1_SSH_HOST/PORT/USER/KEY
+# from the environment, then X1_ENV, then defaults); x1-push also accepts
+# HOST/PORT overrides. These do not flash or write the RootFS.
+x1-ssh:
+	scripts/x1_ssh.sh $(CMD)
+
+x1-push:
+	$(if $(DEST),,$(error Set DEST=/data/<path>))
+	$(if $(LOCAL),,$(error Set LOCAL=<file>))
+	scripts/x1_push.sh --dest $(DEST) --local $(LOCAL) \
+		$(if $(MODE),--mode $(MODE)) \
+		$(if $(HOST),--host $(HOST)) \
+		$(if $(PORT),--port $(PORT))
 
 x1-test:
 	uvx --python 3.12 --from pytest==8.3.5 pytest -q -p no:cacheprovider tests/x1
