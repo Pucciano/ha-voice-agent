@@ -21,8 +21,8 @@ your own values from `x1.env`.
 | M2.0 | Controlled factory reset + verified post-reset baseline backup | Done |
 | M2.1 | Dropbear 2026.94 + Ed25519 key-only SSH (manual start) | Tested |
 | M2.2 | Reproducible SSH start script | Tested |
-| M2.3 | WLAN + boot persistence | In progress |
-| M2.4 | Modified SquashFS prepared **offline** (`/etc/rc.local` hook) | Pending |
+| M2.3 | WLAN persistence (vendor `serv.conf`), reboot-tested | Done |
+| M2.4 | Modified SquashFS prepared **offline** (`/etc/rc.local` hook) | Prepared offline |
 | M2.5 | Controlled RootFS flash | **Not approved** |
 
 "Tested" means verified on this unit; it is not a claim that an unattended
@@ -145,6 +145,74 @@ remote forwarding off). The script never generates or replaces key material.
   daemon rather than starting a second one.
 - A **manual** restart after a reboot succeeds.
 
+## M2.3 — WLAN persistence via the vendor `serv.conf`
+
+WLAN reconnection after a reboot does **not** need any custom file or bind-mount:
+it reuses the factory mechanism. The vendor `wifi_service` (started at boot by
+`/etc/rc.d/wifi_service.sh`) keeps the configured station network in
+`/data/config/netmon/serv.conf` on writable `/data`:
+
+```json
+{ "services": [ { "type": "WIFI", "ssid": "…", "passphrase": "…" } ] }
+```
+
+During app/AWSS setup `wd_hook.sh sta` sends
+`netmon_ctl -s /tmp/netmon.sock -j '{"connect":"wifi_connect","ssid":…,"passphrase":…}'`
+to `wifi_service`, which connects `wlan0` over the wpa control interface
+(`add_network`/`set_network`/`enable_network`) **and** writes `serv.conf` atomically
+(`fopen`/`w+`/`rename`). On every boot it reloads `serv.conf` and reconnects. So the
+management hotspot is persisted simply by putting it into `serv.conf` — the entry
+can be written by hand or via the vendor command; the credentials never leave the
+device and are not stored in this repository.
+
+A missing `/data/config/registered.mark` (the cloud "set-up done" marker) does **not**
+force AP/pairing at boot on the X3 platform (`start_ap.sh`: "cancle AP mode when
+boot" — it only plays a "please configure me" prompt). `/data/log/start_ap.mark`,
+if present, keeps `wifi_service` from starting; it is absent here.
+
+**Reboot-tested (2026-11-30, UART attached as the recovery path):** after
+`reboot`, the robot came back on the same address purely from the vendor stack —
+`wlan0` connected to the management hotspot with **no** `wpa_supplicant.conf`
+bind-mount present (`mount | grep -c wpa_supplicant.conf` = 0), a fresh DHCP lease
+on the Mac, uptime reset to seconds, and the `wlan1` station AP back up on its own
+with a client associated. Dropbear did **not** restart (expected — see M2.4).
+
+## M2.4 — offline `/etc/rc.local` boot hook (prepared, no NAND write)
+
+The only post-daemon boot hook the factory provides is the last line of
+`/etc/rc.sysinit`, `sh /etc/rc.local`, and `/etc/rc.local` is an **empty** file in
+the read-only SquashFS. No boot script executes anything from `/data`. Auto-starting
+Dropbear therefore requires one line in `/etc/rc.local`, i.e. a RootFS change, which
+is prepared here **offline** (built and verified on the Mac, **no** NAND write; the
+flash is the separate M2.5 gate).
+
+- **Change:** `scripts/x1/device/rc.local` replaces the empty factory
+  `/etc/rc.local`. It runs — backgrounded, so boot is never delayed — the `/data`
+  bootstrap `scripts/x1/device/start.sh`, which waits (bounded) for the vendor WLAN
+  stack to give `wlan0` an address and then starts the hardened Dropbear
+  (`start-ssh.sh`) bound to **that** address (so a changing management IPv4 still
+  works). WLAN itself is untouched by our code — the vendor stack owns it (M2.3).
+- **Build:** the original RootFS (`~/x1-omni-backup/recovery/rootfs_ubi0_0.img`,
+  83,177,472 B, SHA-256 `1c172f80…cf0f0`, SquashFS 4.0 / gzip / 128 KiB blocks /
+  exportable) is unpacked and repacked with matching parameters in an `alpine:3.23`
+  container (`mksquashfs 4.7.4`), replacing only `/etc/rc.local` and keeping its
+  factory owner/mode (`121:129`, `644`).
+- **Proof that only one file changed:** a metadata manifest diff (type, mode, uid,
+  gid, size, symlink target) and a per-file SHA-256 diff of the two extracted trees
+  each report exactly one differing path, `/etc/rc.local` (size 0 → 555). The hook
+  round-trips out of the rebuilt image unchanged (SHA-256 `385b4fd9…`).
+- **Fits the static volume:** modified image 83,177,472 B ≤ UBI volume capacity
+  104,882,176 B (≈ 20.70 MiB headroom).
+- **Hashes:** modified image SHA-256
+  `a9d773c01b7af85838093b1a7fa564fbcf434c5d2daf1ee6602d7deccecbc651`. A
+  machine-readable change report is written to `~/x1-omni-tools/m2.4/change_report.json`
+  (outside the repository — it references the private firmware tree). The image and
+  the extracted trees are **not** committed.
+
+Still open: deploy `start.sh` to `/data/local/` (retiring the old WLAN-reconfigure
+bootstrap, now redundant), and the M2.5 flash + unattended cold-start proof (SSH up,
+station link intact, isolation intact), done together with UART attached.
+
 ## File transfer
 
 Files are moved to and from the robot over the **existing SSH** connection
@@ -183,26 +251,37 @@ that does not exist is an error, not a silent fallback.
 See [x1_omni_known_issues.md](x1_omni_known_issues.md) for the full list. The
 load-bearing ones for M2.3+:
 
-- **Unattended cold-start is unproven.** Only a manual reconnect-then-start after
-  reboot has been shown; a boot hook is not yet installed.
-- **Port is inconsistent** between `start-ssh.sh` (defaults to `2222`) and the
-  combined bootstrap `start.sh` (passes `2223`); M2.3 reconciles this.
-- **WAN isolation is assumed, not measured** — see M2.3 / isolation proof.
-- The boot hook, when built, targets `/etc/rc.local` only (not `autostart.sh` or
-  `telnetd`) and must be prepared **offline**; no RootFS write happens before M2.5.
+- **WLAN reconnect after reboot is automatic** (vendor `serv.conf`, M2.3,
+  reboot-tested). **Unattended Dropbear start is not yet proven:** its boot hook is
+  prepared offline (M2.4) but not flashed, so SSH still has to be started by hand
+  (UART or, once WLAN is up, a one-shot run of `start.sh`) until M2.5.
+- **Port reconciled to `2223`** for the boot path: the M2.4 boot wrapper
+  `start.sh` defaults to and passes `X1_SSH_PORT=2223`. `start-ssh.sh`'s own default
+  stays `2222` for standalone manual use, but the boot path never relies on it.
+- **WAN isolation is not yet proven** — the effective pf rules contain no block
+  rule; isolation currently rests only on Internet Sharing's `lo0` uplink. See
+  [x1_omni_isolation.md](x1_omni_isolation.md) (Phase A0) for the method, the
+  prepared anchor and the status. It covers the development hotspot only; the
+  production IoT WLAN needs its own firewall rule and is out of scope.
+- The boot hook targets `/etc/rc.local` only (not `autostart.sh` or `telnetd`) and
+  is prepared **offline** (built and verified, M2.4); no RootFS write happens before
+  M2.5.
 
 ## Next stages
 
-- **M2.3** — prove WAN isolation (IPv4 **and** IPv6); develop an address-independent
-  `start.sh` bootstrap that reconnects WLAN without disturbing the `wlan1` station
-  AP, waits for a lease, and starts the hardened SSH logic; harden the start
-  script (strong success check, port reconciliation, idempotency) with regression
-  tests on a separate test port.
-- **M2.4** — prepare the `/etc/rc.local` change in a modified SquashFS **offline**,
-  with a metadata-aware diff proving only that one file changed, and confirm the
-  image fits the static volume (payload 83,177,472 B = 79.32 MiB ≤ capacity
-  104,882,176 B = 100.02 MiB).
-- **M2.5** — the controlled RootFS flash, behind a separate approval gate.
+- **M2.3 — done.** WLAN persistence reuses the vendor `serv.conf` (no custom file,
+  no bind-mount, `wlan1` untouched); the address-independent `start.sh` boot wrapper
+  is written and the port is reconciled to `2223`. Reboot-tested with UART attached.
+  (WAN isolation, IPv4 **and** IPv6, is tracked separately as Phase A0 in
+  [x1_omni_isolation.md](x1_omni_isolation.md).)
+- **M2.4 — prepared offline.** The `/etc/rc.local` change is built into a modified
+  SquashFS and verified: metadata + per-file-hash diffs prove only `/etc/rc.local`
+  changed, the image (83,177,472 B) fits the static volume (≤ 104,882,176 B), and
+  both image hashes are recorded. No NAND write. See the M2.4 section above.
+- **M2.5** — the controlled RootFS flash, behind a separate approval gate: deploy
+  `start.sh` to `/data/local/`, `ubiupdatevol` the modified image with UART recovery
+  ready, then prove the unattended cold-start (SSH up, station link and WAN isolation
+  intact, address-independent).
 
 Local Valetudo development and offline tests (**M3.0**, the X1 OMNI robot
 implementation tracked separately under `Pucciano/Valetudo`) run **now, in

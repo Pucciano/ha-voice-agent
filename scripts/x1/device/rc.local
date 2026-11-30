@@ -1,0 +1,7 @@
+# X1 OMNI local SSH bootstrap (added offline; see docs/x1_omni_m2.md, M2.4).
+# This is the ONLY change against the factory RootFS: the original /etc/rc.local
+# is empty. It is executed by /etc/rc.sysinit via "sh /etc/rc.local", AFTER the
+# vendor daemon loop, so running the bootstrap backgrounded never delays boot.
+# WLAN is restored by the vendor stack (serv.conf); this only starts the local
+# Dropbear via the /data bootstrap. Delete this line to disable SSH at boot.
+[ -x /data/local/start.sh ] && /data/local/start.sh >/data/log/x1-boot.log 2>&1 &
