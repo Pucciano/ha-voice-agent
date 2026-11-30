@@ -30,6 +30,10 @@ The end goal is a fully local vacuum in Home Assistant, so the work is staged:
 A working local backend in M3 is **not** a finished Home Assistant
 integration; the MQTT wiring in M4 is a separate step.
 
+The vendor's stock OTA packages (1.8.7 to 2.3.9), the reference for the own
+image build, are fetched and verified offline per
+[x1_omni_firmware.md](x1_omni_firmware.md).
+
 ## Source provenance (read before you wire anything)
 
 The most detailed public root and backup notes were taken on an **X1 Plus**;

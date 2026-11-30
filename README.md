@@ -296,6 +296,10 @@ Further setup and operational guides live in the `docs/` directory:
   Deebot X1 OMNI robot vacuum over its 3.3 V UART console (STLINK-V3SET) and
   making verified firmware backups, as the basis for a cloud-free Valetudo and
   Home Assistant integration. It reads and backs up only; it never flashes.
+- `docs/x1_omni_firmware.md` fetches and verifies the vendor's stock OTA
+  firmware packages for the X1 OMNI (kept outside the repository) as the
+  reference for building our own Valetudo image, and records the OTA API
+  update path.
 
 ## Makefile helpers
 
@@ -329,6 +333,10 @@ make ww-evaluate      # recall, false accepts and suggested cutoffs
 make x1-console DEVICE=/dev/cu.usbmodemXXXX   # open the X1 OMNI UART console
 make x1-login         # interactive root login over the X1 OMNI UART
 make x1-backup ROBOT=<ip> ROLE=rootfs DEV=/dev/ubi0_0 EXPECT_MD5=<hash> EXPECT_SIZE=<bytes>
+make x1-firmware      # fetch and verify the X1 OMNI stock OTA firmware (outside the repo)
+make x1-firmware-verify   # offline re-hash of the local X1 OMNI firmware packages
+make x1-firmware-inspect FILE=<pkg.bin>   # list the OTA container's sections
+make x1-firmware-decrypt FILE=<pkg.bin> [OUT=<dir>]   # decrypt the OTA sections (manifest, rootfs, …)
 make x1-test          # X1 OMNI tooling tests
 ```
 

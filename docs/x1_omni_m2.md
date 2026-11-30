@@ -1,0 +1,290 @@
+# Deebot X1 OMNI — Milestone 2: persistent local access
+
+This runbook is **Milestone 2** of taking an Ecovacs Deebot X1 OMNI off the
+Ecovacs cloud and under local Home Assistant control. It continues from
+[Milestone 1](x1_omni_root.md) (UART root + verified firmware backups) and
+covers a controlled factory reset, a verified post-reset baseline, and a
+**key-only SSH login** served by a static Dropbear staged entirely under the
+writable `/data` partition — with **no RootFS or firmware write**. The first
+write to the RootFS UBI volume is deliberately deferred to a separate,
+explicitly-approved step (M2.5).
+
+All device-specific values (addresses, SSIDs, serials, key fingerprints) live in
+`~/.config/aivi/x1.env` and the local handoff, **never in this repository**. This
+document uses the `192.0.2.0/24` documentation range and placeholders; substitute
+your own values from `x1.env`.
+
+## Milestone status
+
+| Milestone | Scope | Status |
+|---|---|---|
+| M2.0 | Controlled factory reset + verified post-reset baseline backup | Done |
+| M2.1 | Dropbear 2026.94 + Ed25519 key-only SSH (manual start) | Tested |
+| M2.2 | Reproducible SSH start script | Tested |
+| M2.3 | WLAN persistence (vendor `serv.conf`), reboot-tested | Done |
+| M2.4 | Modified SquashFS prepared **offline** (`/etc/rc.local` hook) | Prepared offline |
+| M2.5 | Controlled RootFS flash | **Not approved** |
+
+"Tested" means verified on this unit; it is not a claim that an unattended
+cold-start or a RootFS reflash has been proven (see Known limitations).
+
+## Device baseline (confirmed; re-read before each stage)
+
+- Horizon Hobot X3, AArch64, Linux 4.14.74, U-Boot 2018.09, 512 MiB SPI-NAND.
+- RootFS: read-only SquashFS, static UBI volume `ubi0_0` on `mtd5`.
+- Writable storage: UBIFS `/data`, dynamic `ubi1_0` on `mtd8`.
+- Root account: uid/gid 0, home **`/root`**, login shell `/bin/sh`.
+- Original `/etc/shells` lists **only** `/bin/bash`.
+- Original `/etc/rc.local` is empty and is executed by `/etc/rc.sysinit`
+  **after** the daemon-start loop (call site confirmed).
+- `autostart.sh` is present but **disabled** in `/etc/rc.conf` (`!autostart.sh`).
+- On-device interpreter is **Python 2.7.14** (so `python -I`, added in 3.4, is a
+  host-side measure only — it is unavailable on the robot).
+
+## M2.0 — factory reset and verified baseline
+
+A controlled factory reset was run from the UART root shell, then the full
+post-reset state was imaged and verified independently on the robot and the Mac.
+Comparing the pre-reset (M1) and post-reset (M2.0) generations:
+
+- **Only `mtd8` (`userdata`) changed.** All of `mtd0`–`mtd7`, including OOB, are
+  byte-identical across the reset.
+- The post-reset state is **not** a pristine factory image — some device-specific
+  data survived the vendor reset.
+- The original RootFS (`ubi0_0`, 83,177,472 B) is unchanged and a verified copy is
+  staged on-device at `/data/recovery/rootfs_ubi0_0.img` for a U-Boot restore.
+
+Two independent restore generations therefore exist: **M1** (pre-reset) and
+**M2.0** (clean post-reset baseline before any modification). A *verified image*
+and a *practically-proven restore path* are tracked as separate statuses — an
+interrupted UBI update can leave a corrupted volume, so holding a good image is
+not the same as having demonstrated a restore.
+
+## M2.1 / M2.2 — Dropbear SSH over the isolated LAN
+
+SSH is provided by a statically-linked Dropbear **2026.94** staged under `/data`;
+nothing is installed into the read-only RootFS. On-device layout:
+
+```text
+/data/local/
+├── bin/
+│   ├── dropbearmulti            # static AArch64 multi-call binary
+│   ├── dropbear     -> dropbearmulti
+│   └── dropbearkey  -> dropbearmulti
+├── ssh/
+│   ├── authorized_keys          # client public key (device-specific)
+│   └── dropbear_ed25519_host_key
+└── start-ssh.sh                 # see scripts/x1/device/start-ssh.sh
+```
+
+The Mac holds the matching client private key at `~/.ssh/id_ed25519_x1` (no
+passphrase, for local automation — never displayed, copied into the repository,
+or transmitted). The server host key and client key, and their fingerprints, are
+recorded only in the local handoff.
+
+### Build provenance (Dropbear 2026.94)
+
+- Source: official Dropbear `2026.94` release tarball,
+  SHA-256 `e098034a843699200c8c977a991fff73159735bf795d5f72ef672c41a6b1ae81`.
+- Build environment: `alpine:3.23`, platform `linux/arm64`, in Docker. For a
+  reproducible build the container **digest** and toolchain versions must also be
+  pinned (a floating tag can later resolve to a different image).
+- Configure: `LDFLAGS="-static -no-pie" ./configure --enable-static --disable-zlib`.
+- Build: `make -j2 PROGRAMS="dropbear dropbearkey" MULTI=1`.
+- Result: `dropbearmulti`, SHA-256
+  `678d36e172916779477c0c4a7f9819cc42309a5a0e8f98b5a7d17e2d89d312b3`, `file`
+  reports *ELF 64-bit LSB, ARM aarch64, statically linked*. The current binary is
+  **not stripped** (carries debug info); stripping for size is a later option.
+
+A reproducibility build (`scripts/x1_build_dropbear.sh`) re-creates this binary
+for provenance — it must **not** replace the running, tested binary. It fails
+closed unless **both** the builder image is pinned by digest
+(`X1_ALPINE_REF=alpine@sha256:<digest>`) **and** every toolchain package is
+pinned to an exact version (`X1_BUILD_DEPS="build-base=<ver> zlib-dev=<ver>"`);
+`X1_ALLOW_UNPINNED=1` is the only, explicit opt-out for a trial build. It logs
+the resolved digest and installed package versions.
+
+**Open:** the image digest and package versions of the original M2.1 build were
+not recorded, so a fully pinned build environment has not been chosen yet;
+until it is, every rebuild is an explicitly unpinned trial and the build
+environment counts as **not reproducible**.
+
+### Start script contract
+
+`scripts/x1/device/start-ssh.sh` is the tested M2.2 script. The exact tested
+artifact (SHA-256
+`8f5e87f1d9a482916c25b9c2fbece7e24f58caae0c1d70c543de85dc77de7084`) is preserved
+outside the repository; the committed copy is identical to it **except** the
+management-address default is the `192.0.2.0/24` documentation example instead of
+the real address (set `X1_SSH_IP` for a real run). It starts Dropbear
+**key-only** and reconciles two factory quirks in RAM, never in the SquashFS:
+
+1. root's login shell `/bin/sh` is not in `/etc/shells` → a corrected copy is
+   bind-mounted over `/etc/shells`;
+2. `/root` has nonstandard ownership while Dropbear enforces secure ownership on
+   the `authorized_keys` path → a root-owned RAM home under `/run/x1-ssh/` is
+   bind-mounted over `/root`, and the key is copied in.
+
+Both bind-mounts are volatile and vanish on reboot. Environment inputs:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `X1_SSH_IP` | `192.0.2.2` (example; real value in `x1.env`) | management address to bind |
+| `X1_SSH_PORT` | `2222` | listen port — see Known limitations |
+| `X1_SSH_WAIT` | `0` | seconds to wait for the WLAN address before failing |
+
+Dropbear is invoked with `-E -s -g -j -k -D /root/.ssh -r <host key> -p
+<ip>:<port> -P /run/x1-ssh/dropbear-<port>.pid` (password auth off; local and
+remote forwarding off). The script never generates or replaces key material.
+
+### Verified behaviour
+
+- Dropbear runs as root on the isolated WLAN; Ed25519 public-key auth succeeds and
+  password auth is refused.
+- A PID file is written under `/run/x1-ssh/`; re-invocation recognises an existing
+  daemon rather than starting a second one.
+- A **manual** restart after a reboot succeeds.
+
+## M2.3 — WLAN persistence via the vendor `serv.conf`
+
+WLAN reconnection after a reboot does **not** need any custom file or bind-mount:
+it reuses the factory mechanism. The vendor `wifi_service` (started at boot by
+`/etc/rc.d/wifi_service.sh`) keeps the configured station network in
+`/data/config/netmon/serv.conf` on writable `/data`:
+
+```json
+{ "services": [ { "type": "WIFI", "ssid": "…", "passphrase": "…" } ] }
+```
+
+During app/AWSS setup `wd_hook.sh sta` sends
+`netmon_ctl -s /tmp/netmon.sock -j '{"connect":"wifi_connect","ssid":…,"passphrase":…}'`
+to `wifi_service`, which connects `wlan0` over the wpa control interface
+(`add_network`/`set_network`/`enable_network`) **and** writes `serv.conf` atomically
+(`fopen`/`w+`/`rename`). On every boot it reloads `serv.conf` and reconnects. So the
+management hotspot is persisted simply by putting it into `serv.conf` — the entry
+can be written by hand or via the vendor command; the credentials never leave the
+device and are not stored in this repository.
+
+A missing `/data/config/registered.mark` (the cloud "set-up done" marker) does **not**
+force AP/pairing at boot on the X3 platform (`start_ap.sh`: "cancle AP mode when
+boot" — it only plays a "please configure me" prompt). `/data/log/start_ap.mark`,
+if present, keeps `wifi_service` from starting; it is absent here.
+
+**Reboot-tested (2026-11-30, UART attached as the recovery path):** after
+`reboot`, the robot came back on the same address purely from the vendor stack —
+`wlan0` connected to the management hotspot with **no** `wpa_supplicant.conf`
+bind-mount present (`mount | grep -c wpa_supplicant.conf` = 0), a fresh DHCP lease
+on the Mac, uptime reset to seconds, and the `wlan1` station AP back up on its own
+with a client associated. Dropbear did **not** restart (expected — see M2.4).
+
+## M2.4 — offline `/etc/rc.local` boot hook (prepared, no NAND write)
+
+The only post-daemon boot hook the factory provides is the last line of
+`/etc/rc.sysinit`, `sh /etc/rc.local`, and `/etc/rc.local` is an **empty** file in
+the read-only SquashFS. No boot script executes anything from `/data`. Auto-starting
+Dropbear therefore requires one line in `/etc/rc.local`, i.e. a RootFS change, which
+is prepared here **offline** (built and verified on the Mac, **no** NAND write; the
+flash is the separate M2.5 gate).
+
+- **Change:** `scripts/x1/device/rc.local` replaces the empty factory
+  `/etc/rc.local`. It runs — backgrounded, so boot is never delayed — the `/data`
+  bootstrap `scripts/x1/device/start.sh`, which waits (bounded) for the vendor WLAN
+  stack to give `wlan0` an address and then starts the hardened Dropbear
+  (`start-ssh.sh`) bound to **that** address (so a changing management IPv4 still
+  works). WLAN itself is untouched by our code — the vendor stack owns it (M2.3).
+- **Build:** the original RootFS (`~/x1-omni-backup/recovery/rootfs_ubi0_0.img`,
+  83,177,472 B, SHA-256 `1c172f80…cf0f0`, SquashFS 4.0 / gzip / 128 KiB blocks /
+  exportable) is unpacked and repacked with matching parameters in an `alpine:3.23`
+  container (`mksquashfs 4.7.4`), replacing only `/etc/rc.local` and keeping its
+  factory owner/mode (`121:129`, `644`).
+- **Proof that only one file changed:** a metadata manifest diff (type, mode, uid,
+  gid, size, symlink target) and a per-file SHA-256 diff of the two extracted trees
+  each report exactly one differing path, `/etc/rc.local` (size 0 → 555). The hook
+  round-trips out of the rebuilt image unchanged (SHA-256 `385b4fd9…`).
+- **Fits the static volume:** modified image 83,177,472 B ≤ UBI volume capacity
+  104,882,176 B (≈ 20.70 MiB headroom).
+- **Hashes:** modified image SHA-256
+  `a9d773c01b7af85838093b1a7fa564fbcf434c5d2daf1ee6602d7deccecbc651`. A
+  machine-readable change report is written to `~/x1-omni-tools/m2.4/change_report.json`
+  (outside the repository — it references the private firmware tree). The image and
+  the extracted trees are **not** committed.
+
+Still open: deploy `start.sh` to `/data/local/` (retiring the old WLAN-reconfigure
+bootstrap, now redundant), and the M2.5 flash + unattended cold-start proof (SSH up,
+station link intact, isolation intact), done together with UART attached.
+
+## File transfer
+
+Files are moved to and from the robot over the **existing SSH** connection
+(`ssh … 'cat > …'` with a remote `sha256sum` check), not a separate
+unauthenticated service. See `scripts/x1_push.sh` / `make x1-push`. A verified
+push:
+
+1. checks the destination **lexically** on the Mac (absolute, restricted
+   characters, no `..`, under an allowed prefix, default `/data/`);
+2. on the robot, before **every** step (receive, checksum, rename, cleanup),
+   enters the physically resolved target directory with `cd -P` and refuses it
+   unless `pwd -P` still lies under the (also resolved) allowed prefix — so a
+   symlinked parent directory cannot redirect the write outside `/data`; all file
+   operations then use bare names inside that checked directory;
+3. refuses a directory (or a symlink to one) as destination before writing;
+4. receives into `<name>.part` with noclobber (`set -C`), so a stale partial or a
+   planted symlink is refused, never followed or truncated;
+5. compares the remote SHA-256 with the local value, then sets the mode and
+   promotes with an atomic `mv` (a symlink at the destination is replaced, not
+   written through); on any failure after receiving, the partial is removed.
+
+These defences are tested by running the exact generated remote commands in real
+shells on a temporary tree with real symlinks (`tests/x1/test_push_fs.py`: `sh`,
+`dash` when installed, and BusyBox ash with
+`X1_TEST_BUSYBOX_IMAGE=alpine:3.23`, a locally cached image that is never
+pulled). They have not yet been run on the robot's own BusyBox.
+
+`scripts/x1_ssh.sh` and `scripts/x1_push.sh` share one resolver
+(`scripts/x1_ssh_env.sh`): each of `X1_SSH_HOST`, `X1_SSH_PORT`, `X1_SSH_USER`
+and `X1_SSH_KEY` comes from the environment, else `x1.env` (`X1_ENV`), else the
+default (`2223`, `root`, `~/.ssh/id_ed25519_x1`). An explicitly configured key
+that does not exist is an error, not a silent fallback.
+
+## Known limitations and open items
+
+See [x1_omni_known_issues.md](x1_omni_known_issues.md) for the full list. The
+load-bearing ones for M2.3+:
+
+- **WLAN reconnect after reboot is automatic** (vendor `serv.conf`, M2.3,
+  reboot-tested). **Unattended Dropbear start is not yet proven:** its boot hook is
+  prepared offline (M2.4) but not flashed, so SSH still has to be started by hand
+  (UART or, once WLAN is up, a one-shot run of `start.sh`) until M2.5.
+- **Port reconciled to `2223`** for the boot path: the M2.4 boot wrapper
+  `start.sh` defaults to and passes `X1_SSH_PORT=2223`. `start-ssh.sh`'s own default
+  stays `2222` for standalone manual use, but the boot path never relies on it.
+- **WAN isolation is not yet proven** — the effective pf rules contain no block
+  rule; isolation currently rests only on Internet Sharing's `lo0` uplink. See
+  [x1_omni_isolation.md](x1_omni_isolation.md) (Phase A0) for the method, the
+  prepared anchor and the status. It covers the development hotspot only; the
+  production IoT WLAN needs its own firewall rule and is out of scope.
+- The boot hook targets `/etc/rc.local` only (not `autostart.sh` or `telnetd`) and
+  is prepared **offline** (built and verified, M2.4); no RootFS write happens before
+  M2.5.
+
+## Next stages
+
+- **M2.3 — done.** WLAN persistence reuses the vendor `serv.conf` (no custom file,
+  no bind-mount, `wlan1` untouched); the address-independent `start.sh` boot wrapper
+  is written and the port is reconciled to `2223`. Reboot-tested with UART attached.
+  (WAN isolation, IPv4 **and** IPv6, is tracked separately as Phase A0 in
+  [x1_omni_isolation.md](x1_omni_isolation.md).)
+- **M2.4 — prepared offline.** The `/etc/rc.local` change is built into a modified
+  SquashFS and verified: metadata + per-file-hash diffs prove only `/etc/rc.local`
+  changed, the image (83,177,472 B) fits the static volume (≤ 104,882,176 B), and
+  both image hashes are recorded. No NAND write. See the M2.4 section above.
+- **M2.5** — the controlled RootFS flash, behind a separate approval gate: deploy
+  `start.sh` to `/data/local/`, `ubiupdatevol` the modified image with UART recovery
+  ready, then prove the unattended cold-start (SSH up, station link and WAN isolation
+  intact, address-independent).
+
+Local Valetudo development and offline tests (**M3.0**, the X1 OMNI robot
+implementation tracked separately under `Pucciano/Valetudo`) run **now, in
+parallel** with M2.3 and do not wait for boot persistence. Only installing
+Valetudo on the robot, movement and other state-changing device tests stay gated
+on stable boot and network persistence, each with its own approval.

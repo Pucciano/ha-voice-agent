@@ -74,6 +74,20 @@ governed by Mistral AI's terms of service, not by this repository's license.
 | jsonschema | 4.25.1 | MIT |
 | numpy | 2.3.2 | BSD-3-Clause |
 
+## Device software (Deebot X1 OMNI local control)
+
+| Component | Version | License (upstream) |
+|---|---|---|
+| Dropbear SSH (`dropbearmulti`) | 2026.94 | MIT-style (Matt Johnston); portions BSD/PD, see upstream `LICENSE` |
+
+The static AArch64 `dropbearmulti` is built from the official Dropbear 2026.94
+release tarball (SHA-256
+`e098034a843699200c8c977a991fff73159735bf795d5f72ef672c41a6b1ae81`) in an
+`alpine:3.23` `linux/arm64` container; see `scripts/x1_build_dropbear.sh` and
+`docs/x1_omni_m2.md`. The binary is staged on the robot under `/data` and is not
+part of this repository. Alpine Linux and its build toolchain (musl, gcc, make)
+are distributed under their own upstream licenses.
+
 ## Models
 
 Default runtime model targets:
