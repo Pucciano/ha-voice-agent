@@ -6,7 +6,8 @@
 	sat-levels \
 	ww-setup ww-preview ww-samples ww-record ww-record-negative ww-pull \
 	ww-import ww-features ww-train ww-evaluate \
-	x1-console x1-login x1-backup x1-ssh x1-push x1-test
+	x1-console x1-login x1-backup x1-ssh x1-push x1-firmware \
+	x1-firmware-verify x1-test
 
 ESPHOME_VERSION := 2026.9.0
 ESPHOME := uvx --from esphome==$(ESPHOME_VERSION) esphome
@@ -211,6 +212,16 @@ x1-push:
 		$(if $(MODE),--mode $(MODE)) \
 		$(if $(HOST),--host $(HOST)) \
 		$(if $(PORT),--port $(PORT))
+
+# Stock OTA firmware packages (docs/x1_omni_firmware.md): vendor files stay
+# outside the repo in X1_FIRMWARE_DIR; no robot and no device identifiers.
+X1_FIRMWARE_DIR ?= $(HOME)/x1-omni-backup/ota/x1-omni-firmware
+
+x1-firmware:
+	python3 -I scripts/x1_firmware_fetch.py --output $(X1_FIRMWARE_DIR) $(ARGS)
+
+x1-firmware-verify:
+	python3 -I scripts/x1_firmware_fetch.py --output $(X1_FIRMWARE_DIR) --verify
 
 x1-test:
 	uvx --python 3.12 --from pytest==8.3.5 pytest -q -p no:cacheprovider tests/x1
