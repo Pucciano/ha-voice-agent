@@ -24,7 +24,11 @@ if [[ -z "${HOST}" ]]; then
   exit 2
 fi
 
-ARGS=(-p "${PORT}" -o BatchMode=yes -o StrictHostKeyChecking=accept-new)
+# Bounded connection setup and dead-peer detection, so callers (e.g. the pf
+# load check) cannot hang on an unreachable robot.
+ARGS=(-p "${PORT}" -o BatchMode=yes -o StrictHostKeyChecking=accept-new
+  -o ConnectTimeout="${X1_SSH_CONNECT_TIMEOUT:-10}"
+  -o ServerAliveInterval=5 -o ServerAliveCountMax=2)
 [[ -n "${KEY_PATH}" ]] && ARGS+=(-i "${KEY_PATH}")
 
 exec ssh "${ARGS[@]}" "${USER_NAME}@${HOST}" "$@"
