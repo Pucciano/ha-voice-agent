@@ -137,62 +137,87 @@ back to back, with no outer header, ending exactly at EOF:
 
 ```text
 01 01 | id (2 bytes) | length (4 bytes, little-endian) | payload[length]
-      | sha256 trailer (64 bytes, lowercase ASCII hex)
+      | trailer (64 bytes, lowercase ASCII hex)
 ```
 
 [`scripts/x1_firmware_inspect.py`](../scripts/x1_firmware_inspect.py) walks and
 prints it (`make x1-firmware-inspect FILE=<path>`). Every package parsed —
-all nine — tiles cleanly into **11 records** with no leftover bytes.
+all nine — tiles cleanly into **11 records** (= manifest + 10 sections) with no
+leftover bytes. The top nibble of the little-endian `id` word is the section
+**type**; the rest of the `id` varies per version and is not decoded.
 
-- The payloads are **encrypted**: entropy ≈ 8.0 over every section, no
-  SquashFS/UBI/gzip/kernel magic, and the SHA-256 trailer does not match the
-  ciphertext, so it is a digest of the *decrypted* payload (recorded, not
-  checked, by the inspector).
-- Every record length is a multiple of **16** (the AES block size), and the
-  RootFS ciphertext is exactly **one 16-byte block larger** than the
-  16-aligned plaintext (below) — consistent with an AES block cipher and
-  PKCS#7 padding. No key material is in the package.
-- The first two records (~2–5 KiB, slightly lower entropy) are a key/index
-  block; the record `id` bytes vary per version and per section and are not yet
-  decoded. `01 01` is the only fixed magic.
+- Each payload is **AES-128-CBC encrypted** (entropy ≈ 8.0, every length a
+  multiple of the 16-byte block, PKCS#7 padded — the plaintext is one pad
+  block shorter than the ciphertext).
+- The 64-byte trailer is some digest of the section; it matches neither a plain
+  SHA-256 nor MD5 of the ciphertext or the decrypted payload, so its exact
+  definition is unconfirmed. The tooling does not rely on it.
 
-Section map of 2.3.9 (`id`, payload length), largest first:
+### Decryption (solved 2026-11-30)
 
-| id | Length (bytes) | Likely role |
-|---|---|---|
-| `a53d` | 83,177,488 | **RootFS** (see below) |
-| `0533` | 71,409,680 | second large filesystem (userdata/app) |
-| `7732` | 11,796,496 | fixed size across **all** versions — kernel/boot/dtb set |
-| `0632` | 10,833,936 | — |
-| `a531` | 1,645,920 | — |
-| `ec34` / `cb35` / `be39` | 102,816 / 91,232 / 83,072 | small blobs (MCU / base-station firmware) |
-| `1433` / `7017` | 1,920 / 4,544 | key / index block |
-| `0f31` | 320 | footer (signature or manifest) |
+The key and IV for a section are derived **only** from its type and size — no
+device identity, no key inside the package:
 
-### RootFS matches our M1 dump — we already hold it in the clear
+```text
+seed    = KEY_TEMPLATE % (type, hex(size))     # a fixed obfuscation constant
+e       = base64(seed)[4 : 4+len(seed)]
+h       = sha256(e).hexdigest()
+iv      = h[0:16]   key = h[35:51]              # 16 ASCII bytes each → AES-128
+```
 
-- Our M1 RootFS backup
-  (`~/x1-omni-backup/recovery/rootfs_ubi0_0.img`) is a **plaintext SquashFS**
-  (`hsqs` magic), **83,177,472** bytes, and 16-aligned.
-- The 2.3.9 package's largest section (`a53d`) is **83,177,488** bytes =
-  plaintext + one PKCS#7 block, entropy 8.0.
+The constant has `px30` baked in, but that is **not** a platform selector: it is
+the same for every device and decrypts the X1 OMNI (platform `x3` / `QJ2077`)
+unchanged. `--platform` flags seen in third-party tools are inert.
 
-So the OTA RootFS is the encrypted form of exactly what we already dumped from
-the robot. **Building our own Valetudo image needs no OTA decryption**: the
-M2.4 SquashFS pipeline works on the plaintext M1 dump. The OTA packages stay
-useful as a per-version reference and as the only source for the *other*
-encrypted sections (kernel, MCU, base-station firmware).
+[`scripts/x1_firmware_decrypt.py`](../scripts/x1_firmware_decrypt.py) reproduces
+this (credit: `denysvitali/ecovacs-firmware-tools`, MIT, and
+`itsjfx/ecovacs-hacking`) and decrypts with the system `openssl` — no extra
+dependency:
+
+```bash
+make x1-firmware-decrypt FILE=<pkg.bin>              # list the manifest + sections
+make x1-firmware-decrypt FILE=<pkg.bin> OUT=<dir>    # write decrypted sections (outside the repo)
+```
+
+The 2.3.9 manifest and sections:
+
+| # | Section | Decrypted size | Magic | Role |
+|---|---|---|---|---|
+| 0 | `manifest` | 1,919 | JSON | `X1_Pro` / `zj2102-x3-t10`, fw 2.3.9, mcu 1.5.9, station 0.4.3 |
+| 1 | `pre_upgrade_script` | 4,530 | `#!/b` | shell |
+| 2 | `normal_boot` | 11,796,480 | `UBI#` | kernel/boot UBI image |
+| 3 | `normal_fs` | 83,177,472 | `hsqs` | **RootFS** (SquashFS) |
+| 4 | `recovery_fs` | 10,833,920 | `hsqs` | recovery SquashFS |
+| 5 | `model` | 71,409,664 | `hsqs` | model/AI SquashFS |
+| 6 | `mcu` | 91,224 | — | robot MCU firmware |
+| 7 | `mcu_station` | 102,804 | — | base-station MCU |
+| 8 | `mcu_sl` | 83,068 | — | side-light MCU |
+| 9 | `dsp_ZH` | 1,645,908 | — | DSP / voice blob |
+| 10 | `post_upgrade_script` | 305 | `#!/b` | shell |
+
+Two full filesystems plus a recovery one → 2.3.9 is a **full image, not a
+delta**. Section 2 (`normal_boot`) is the same size across all versions.
+
+### RootFS matches our M1 dump — provenance confirmed
+
+The decrypted `normal_fs` is **byte-identical** to our M1 RootFS backup
+(`~/x1-omni-backup/recovery/rootfs_ubi0_0.img`, SquashFS, 83,177,472 B,
+SHA-256 `1c172f80…cf0f0`). This both validates the decryption and proves the
+stock OTA is exactly what runs on our unit, so it is a trustworthy build base.
+
+**Building our own Valetudo image needs no OTA decryption** — the M2.4 SquashFS
+pipeline works on the plaintext M1 dump. The other decrypted sections (boot,
+recovery, model, the MCU/DSP blobs) are the reference for the remaining
+Valetudo X1 work.
 
 ### Still open
 
-1. Recover the AES key and mode from the robot's OTA handler in the M1 RootFS
-   dump (needs `unsquashfs`/`sasquatch`, not yet installed) to decrypt the
-   non-RootFS sections and the small key/index records.
-2. Decide whether 2.3.9 is a full image or a delta (the two filesystem-sized
-   sections suggest full), and whether the footer (`0f31`, 320 B) is a
-   signature or only a manifest.
-3. Map the record `id` bytes to partition roles, then diff consecutive versions
-   per section to see which vendor components the Valetudo X1 port depends on.
+1. Unpack the SquashFS sections (`unsquashfs`, not yet installed) to inventory
+   the boot/recovery/model trees and the MCU/DSP blob formats.
+2. Identify the 64-byte trailer digest and the `pre`/`post_upgrade_script` +
+   `flash_helper.sh` flow (how the vendor writes each section to NAND).
+3. Diff consecutive versions per section to see which vendor components the
+   Valetudo X1 port depends on.
 
 Flashing any image stays behind the separate M2.5 approval gate in
 [x1_omni_m2.md](x1_omni_m2.md).

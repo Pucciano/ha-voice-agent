@@ -7,7 +7,7 @@
 	ww-setup ww-preview ww-samples ww-record ww-record-negative ww-pull \
 	ww-import ww-scan ww-review ww-features ww-train ww-evaluate \
 	x1-console x1-login x1-backup x1-ssh x1-push x1-firmware \
-	x1-firmware-verify x1-firmware-inspect x1-test
+	x1-firmware-verify x1-firmware-inspect x1-firmware-decrypt x1-test
 
 ESPHOME_VERSION := 2026.9.0
 ESPHOME := uvx --from esphome==$(ESPHOME_VERSION) esphome
@@ -239,6 +239,10 @@ x1-firmware-verify:
 x1-firmware-inspect:
 	$(if $(FILE),,$(error Set FILE=<package.bin>))
 	python3 -I scripts/x1_firmware_inspect.py $(FILE)
+
+x1-firmware-decrypt:
+	$(if $(FILE),,$(error Set FILE=<package.bin>))
+	python3 -I scripts/x1_firmware_decrypt.py $(if $(OUT),-o $(OUT),--list) $(FILE)
 
 x1-test:
 	uvx --python 3.12 --from pytest==8.3.5 pytest -q -p no:cacheprovider tests/x1

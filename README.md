@@ -336,6 +336,7 @@ make x1-backup ROBOT=<ip> ROLE=rootfs DEV=/dev/ubi0_0 EXPECT_MD5=<hash> EXPECT_S
 make x1-firmware      # fetch and verify the X1 OMNI stock OTA firmware (outside the repo)
 make x1-firmware-verify   # offline re-hash of the local X1 OMNI firmware packages
 make x1-firmware-inspect FILE=<pkg.bin>   # list the OTA container's sections
+make x1-firmware-decrypt FILE=<pkg.bin> [OUT=<dir>]   # decrypt the OTA sections (manifest, rootfs, …)
 make x1-test          # X1 OMNI tooling tests
 ```
 
