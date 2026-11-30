@@ -149,9 +149,10 @@ leftover bytes. The top nibble of the little-endian `id` word is the section
 - Each payload is **AES-128-CBC encrypted** (entropy ≈ 8.0, every length a
   multiple of the 16-byte block, PKCS#7 padded — the plaintext is one pad
   block shorter than the ciphertext).
-- The 64-byte trailer is some digest of the section; it matches neither a plain
-  SHA-256 nor MD5 of the ciphertext or the decrypted payload, so its exact
-  definition is unconfirmed. The tooling does not rely on it.
+- The 64-byte trailer is **`sha256(header || ciphertext)`** — the SHA-256, as
+  lowercase ASCII hex, of the 8-byte record header (`01 01` + id + little-endian
+  length) concatenated with the encrypted payload. Confirmed for every section
+  of all nine packages (solved 2026-11-30, see Repackaging below).
 
 ### Decryption (solved 2026-11-30)
 
@@ -205,17 +206,53 @@ The decrypted `normal_fs` is **byte-identical** to our M1 RootFS backup
 SHA-256 `1c172f80…cf0f0`). This both validates the decryption and proves the
 stock OTA is exactly what runs on our unit, so it is a trustworthy build base.
 
-**Building our own Valetudo image needs no OTA decryption** — the M2.4 SquashFS
-pipeline works on the plaintext M1 dump. The other decrypted sections (boot,
-recovery, model, the MCU/DSP blobs) are the reference for the remaining
-Valetudo X1 work.
+**Building the image *content* needs no OTA decryption** — the M2.4 SquashFS
+pipeline works on the plaintext M1 dump. For *flashing* it, though, the OTA
+format is now the better route: a repacked vendor OTA (below) rides the stock
+updater instead of a raw volume write. The other decrypted sections (boot,
+recovery, model, the MCU/DSP blobs) are the reference for the remaining Valetudo
+X1 work.
+
+### Repackaging — the container is fully reproducible (solved 2026-11-30)
+
+Every section re-encrypts **byte-for-byte**: AES-128-CBC with PKCS#7 padding and
+the `(type, size)` key/IV above regenerates the exact original ciphertext for
+all 11 sections of 2.3.9. With the trailer formula known, a valid package is
+rebuildable from plaintext sections **with no signing key** — for each record
+emit
+
+```text
+header || AES(plaintext) || sha256(header || AES(plaintext))
+```
+
+placed back to back to EOF. A self-built OTA that carries our modified
+`normal_fs` and the stock everything-else is therefore accepted by the vendor
+updater. That opens the **tested vendor flash path** (writes a slot, flips the
+boot flag, boot-success verify, recovery fallback) as a lower-risk alternative
+to a raw U-Boot `ubi write`. There is **no RSA/signature or dm-verity gate**
+anywhere in the container or the on-device update scripts; the only integrity
+values are md5 sums of the MCU/DSP blobs, consumed by their own subsystems.
+
+### Vendor flash flow (read 2026-11-30)
+
+The decrypted `pre_upgrade_script` drives the update: it extracts `recovery_fs`
+with `fw_target -Srecovery_fs`, mounts it, and runs the vendor stack from the
+recovery tree (`medusa`, `fw_upgrade.sh`); it then pushes the MCU/station/DSP
+blobs over `mdsctl` and finally calls `/usr/bin/fw_upgrade.sh` for the
+filesystem sections. `fw_upgrade.sh` erases and `ubiformat`s the **inactive**
+A/B slot and flips the boot flag; the post-flash check is a boot-success flag,
+not a hash (see [x1_omni_m2.md](x1_omni_m2.md), M2.5). `post_upgrade_script`
+only clears a station-OTA skip marker and `sync`s.
 
 ### Still open
 
 1. Unpack the SquashFS sections (`unsquashfs`, not yet installed) to inventory
    the boot/recovery/model trees and the MCU/DSP blob formats.
-2. Identify the 64-byte trailer digest and the `pre`/`post_upgrade_script` +
-   `flash_helper.sh` flow (how the vendor writes each section to NAND).
+2. Reconcile the full-image flash with the partition sizes: `fw_upgrade.sh`
+   writes the **inactive** A/B slot, yet `system_b` (mtd6) is only ~30 MiB while
+   `normal_fs` is 79 MiB — determine whether a full OTA reflashes the active
+   system from the mounted recovery instead. This fixes the post-flash slot
+   state before the repack route is chosen as the M2.5 method.
 3. Diff consecutive versions per section to see which vendor components the
    Valetudo X1 port depends on.
 
