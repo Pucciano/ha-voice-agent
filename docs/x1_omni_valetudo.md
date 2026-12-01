@@ -15,12 +15,17 @@ Device-specific values (addresses, SSIDs, serials, keys) stay in
 
 | Step | Scope | Status |
 |---|---|---|
-| M3.0 | Architecture + deployment model + plan (this document) | In progress |
-| M3.1 | Valetudo binary for the X1 (aarch64) sourced/built | **Blocked: fork location** |
-| M3.2 | Image overlay: Valetudo binary + boot start + cloud redirect | Not started |
-| M3.3 | Flash + Valetudo reachable on the robot (web UI, read-only) | Gated (device write) |
-| M3.4 | Robot adapter drives the X1 (status, then movement) via medusa | Not started |
-| M3.5 | Home Assistant integration (MQTT) | Not started |
+| M3.0 | Architecture + deployment model + plan (this document) | Done |
+| M3.1 | Fork created (`Pucciano/Valetudo`), cloned, build path mapped | Done |
+| M3.2 | X1 robot adapter scaffold (so Valetudo starts at all) | Next |
+| M3.3 | Build `valetudo-aarch64` from the fork | Ready (after M3.2) |
+| M3.4 | Image overlay: binary + boot start + config + cloud neutralise | Not started |
+| M3.5 | Flash + Valetudo web UI reachable on the robot | Gated (device write) |
+| M3.6 | Adapter drives the X1 (status → movement) via medusa | Not started |
+| M3.7 | Home Assistant integration (MQTT) | Not started |
+
+The fork is at `Pucciano/Valetudo` (parent `Hypfer/Valetudo`, branch `master`),
+cloned to `~/Developer/personal/Valetudo`.
 
 ## Why the X1 is a custom Valetudo target
 
@@ -96,19 +101,40 @@ The build then goes through the proven path: `make x1-image` (overlay + repack)
 (`/usr/bin/fw_upgrade.sh`), with the 1.10.9 recovery slot as the fallback and
 the pf OTA exception already loaded.
 
-## Open questions / first steps
+## How Valetudo's robot adapters are structured (from the fork)
 
-1. **Where is the Valetudo fork, and is there an X1 build?** It is not local and
-   not resolvable as `Pucciano/Valetudo` on GitHub. M3.1 is blocked until the
-   fork's location (URL / owner / branch) and its build output (the aarch64
-   binary, or how to build it) are known. **This is the immediate input needed.**
-2. **Adapter integration depth** — drive the robot through `mdsctl` JSON
-   commands (simplest, reuses the vendor stack) vs. speaking the medusa socket
-   or ROS directly (more control, more work). To be decided once the fork's
-   current approach is known.
-3. **Cloud neutralisation approach** (M3.2) — disable the cloud bind vs. redirect
-   the hosts — without disturbing local medusa/ROS control.
-4. **HA integration** (M3.5) — Valetudo's MQTT interface into Home Assistant,
+Robot implementations live in `backend/lib/robots/<vendor>/`, each a vendor
+base class plus per-model classes, registered in `backend/lib/robots/index.js`.
+Base capability mixins are in `backend/lib/robots/common/`: `miioCapabilities`
+(the Xiaomi-ecosystem robots) and **`linuxCapabilities`** (generic Linux
+robots). The **`midea`** vendor is the model to follow for the X1: non-miio,
+`linuxCapabilities`, a `MideaValetudoRobot.js` base with model subclasses.
+
+So the X1 adapter is a **new non-miio vendor module** (e.g. `ecovacs/`):
+an `EcovacsValetudoRobot.js` base on `linuxCapabilities`, a
+`DeebotX1OmniValetudoRobot.js` model, and a line in `index.js`. Its transport is
+the medusa socket (`/tmp/mds_cmd.sock`) / `mdsctl <target> '<json>'` — start
+with read-only status (`sys0` `pid_get`, `rosnode` status) before any movement.
+
+**Valetudo will not start without a matching robot implementation**, so a
+minimal X1 class is a prerequisite for even bringing the web UI up on the robot
+(hence M3.2 precedes the build/flash).
+
+## Build path (mapped)
+
+`valetudo-aarch64` is produced by the fork's own build: `npm ci` then
+`npm run build` (frontend then backend). The backend's `build_aarch64` runs
+`pkg --targets node22-linuxstatic-arm64 --compress Brotli … --output
+../build/aarch64/valetudo` — a **statically linked** aarch64 binary, which suits
+the X1's old glibc / Linux 4.14. Output: `build/aarch64/valetudo`.
+
+## Open questions
+
+1. **Adapter integration depth** — `mdsctl` JSON commands (simplest, reuses the
+   vendor stack) vs. the medusa socket / ROS directly (more control, more work).
+2. **Cloud neutralisation** (M3.4) — disable the cloud bind vs. redirect the
+   hosts — without disturbing local medusa/ROS control.
+3. **HA integration** (M3.7) — Valetudo's MQTT interface into Home Assistant,
    consistent with the rest of this project's MQTT setup.
 
 Installing Valetudo on the robot and any movement or other state-changing device
