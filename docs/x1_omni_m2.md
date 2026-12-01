@@ -352,10 +352,19 @@ Two things must be arranged for the robot to use it (both **M2.5b**, with UART):
    which is exactly a robot→Mac OTA download. This was confirmed on the unit: with
    the server up on the hotspot, the robot's `wget` SYN to the Mac is blackholed
    (the macOS application firewall is off; the drop is pf/Internet-Sharing). A
-   **scoped, temporary** pass rule ahead of the block is required, e.g. allow
-   only `proto tcp from <robot> to (bridge100) port { 443 }` for the flash
-   window, then remove it. Loading pf needs `sudo` (run from the user's terminal);
-   this narrow hole is a deliberate, reviewed exception to the isolation.
+   **scoped, temporary** pass rule ahead of the block is required, allowing only
+   `proto tcp from <robot> to (bridge100) port <ota>` for the flash window, then
+   removing it. This is implemented as
+   [`scripts/x1/mac/pf.x1-ota-window.conf`](../scripts/x1/mac/pf.x1-ota-window.conf)
+   loaded by [`scripts/x1_ota_window.sh`](../scripts/x1_ota_window.sh)
+   (`make x1-ota-window-check` / `-load` / `-unload`): it loads into the anchor
+   `com.apple/050.x1-ota-window`, which sorts **before** `100.x1-isolation`, so
+   its single `pass quick` (robot → Mac bridge, one TCP port, `keep state`) wins
+   before the isolation `block drop`; the isolation anchor is never modified and
+   `-unload` removes the hole. The robot address and port come from `x1.env` /
+   `X1_OTA_PORT` at load time (`pfctl -D`), so no address is written in the repo.
+   `load`/`unload` need `sudo` (run from the user's terminal); this narrow hole
+   is a deliberate, reviewed exception to the isolation.
 2. **Resolve `portal-ww.ecouser.net` to the server.** On the isolated LAN the
    name does not resolve. Point it at the server by a hosts entry injected in
    recovery (recovery runs `/data/autostart/recovery.sh` if present — we control
