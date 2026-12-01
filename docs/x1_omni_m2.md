@@ -320,6 +320,21 @@ The package reaches `/tmp/fw.bin` **in recovery** by one of:
 `/data` survives the reboot into recovery. This is **transfer only** — the
 script never sets a boot flag, reboots, or writes NAND.
 
+> **/data is too small for the full OTA (measured 2026-12-01).** On this unit
+> `/data` (`ubi1_0`, mtd8) is 148.9 MiB total with **66.7 MiB free** (79.3 MiB is
+> the `/data/recovery/rootfs_ubi0_0.img` U-Boot restore backup). The full OTA is
+> ~171 MiB and the modified RootFS alone is ~80 MiB; neither fits, even after
+> relocating the 79 MiB backup (→ ~146 MiB). So **the SSH-to-`/data` path suits
+> small artifacts, not the full image.** The full vendor OTA is instead best
+> delivered to `/tmp` (tmpfs, 493 MiB) **in recovery**, which is exactly what the
+> stick and network paths do — the big file never lands on NAND. Use the **OTG
+> USB stick** (file on the stick, copied to `/tmp` by recovery's `udisk.sh`) or a
+> **local HTTP OTA** (recovery `wget`s to `/tmp`); SSH-to-`/data` stays the way
+> to move small files and, after freeing the backup, a RootFS-only experiment.
+>
+> The verified SSH push itself is confirmed working on the unit (Dropbear on the
+> management address port 2223, Ed25519 key-auth, local == remote SHA-256).
+
 ```bash
 make x1-image                 # build (or reuse) the package
 make x1-stage-ota             # push newest *_dropbear.bin -> /data/fw.bin (SSH)
