@@ -192,7 +192,7 @@ The 2.3.9 manifest and sections:
 | 5 | `model` | 71,409,664 | `hsqs` | model/AI SquashFS |
 | 6 | `mcu` | 91,224 | — | robot MCU firmware |
 | 7 | `mcu_station` | 102,804 | — | base-station MCU |
-| 8 | `mcu_sl` | 83,068 | — | side-light MCU |
+| 8 | `mcu_sl` | 83,068 | — | structured-light sensor MCU (NXP i.MX RT1011) |
 | 9 | `dsp_ZH` | 1,645,908 | — | DSP / voice blob |
 | 10 | `post_upgrade_script` | 305 | `#!/b` | shell |
 
@@ -233,28 +233,104 @@ to a raw U-Boot `ubi write`. There is **no RSA/signature or dm-verity gate**
 anywhere in the container or the on-device update scripts; the only integrity
 values are md5 sums of the MCU/DSP blobs, consumed by their own subsystems.
 
-### Vendor flash flow (read 2026-11-30)
+### Section contents (unpacked 2026-12-01)
 
-The decrypted `pre_upgrade_script` drives the update: it extracts `recovery_fs`
-with `fw_target -Srecovery_fs`, mounts it, and runs the vendor stack from the
-recovery tree (`medusa`, `fw_upgrade.sh`); it then pushes the MCU/station/DSP
-blobs over `mdsctl` and finally calls `/usr/bin/fw_upgrade.sh` for the
-filesystem sections. `fw_upgrade.sh` erases and `ubiformat`s the **inactive**
-A/B slot and flips the boot flag; the post-flash check is a boot-success flag,
-not a hash (see [x1_omni_m2.md](x1_omni_m2.md), M2.5). `post_upgrade_script`
-only clears a station-OTA skip marker and `sync`s.
+`unsquashfs` (squashfs-tools, `brew install squashfs`) unpacks the three
+SquashFS sections; `normal_boot` is a ready-to-`ubiformat` UBI image
+(PEB 256 KiB, VID header at 4 KiB, data at 8 KiB).
+
+| Section | Format | Contents |
+|---|---|---|
+| `normal_boot` | UBI image, volumes `veeprom` (dynamic, 1 LEB) + `boot` (static, 10 MiB) | `boot` is an Android boot image (header v0, page 2048, name `x3j3`): gzip arm64 kernel 4.14.74, no ramdisk, a 273 KiB second-stage blob (device tree); empty cmdline — U-Boot supplies it |
+| `normal_fs` | SquashFS, gzip, 128 KiB blocks, 4050 inodes | the production RootFS (`/install`, `/usr`, `/opt`; vendor stack `medusa`, `mdsctl`, ROS nodes, BPU/OpenCV AI libs) |
+| `recovery_fs` | SquashFS, gzip, 785 inodes | minimal recovery system with its own `medusa` config, `fw_upgrade.sh`, `fw_station.sh`, `ota.sh` |
+| `model` | SquashFS, **lz4**, 17 inodes | `models.json` (v16.0.0, AI-image collect config) + 15 `net-en*.bin` BPU networks (79 MiB unpacked) |
+| `mcu` / `mcu_station` | raw Cortex-M flash image | vector table at offset 0 (initial SP `0x2000xxxx`, reset vector `0x0801xxxx` → STM32/GD32-class flash with a bootloader below) |
+| `mcu_sl` | raw Cortex-M flash image | NXP i.MX RT1011 (`MIMXRT1011` FlexIO-camera SDK paths) — the structured-light obstacle sensor |
+| `dsp_ZH` | opaque, starts with `0xff` padding | voice DSP image, pushed over SPI by `bddsp_ota_hook.sh`; the update only md5-checks it |
+
+`fw_target` / `fw_tools` (aarch64 ELF in both RootFS) are the on-device
+container tools: `-p -S<section>` decrypts one section to stdout and
+`verify_elem_sum` checks the per-record SHA-256 trailer (OpenSSL 1.1 AES-CBC +
+SHA256 imports). There is no `flash_helper.sh` anywhere — the manifest's
+`flash_cmd` is a dead field; `fw_upgrade.sh` does the writes.
+
+### Partition map — every NAND slot traced to an OTA section (2026-12-01)
+
+Comparing the M1 raw dumps (`~/x1-omni-backup/main/mtd*_main.bin`, UBI volumes
+extracted per LEB) with the decrypted sections:
+
+| MTD | Name | UBI volume(s) | Byte-identical to | Written by OTA |
+|---|---|---|---|---|
+| mtd3 | `boot` | `veeprom` + `boot` | 2.3.9 `normal_boot` | yes (`ubiformat -f`) |
+| mtd4 | `boot_b` | `veeprom` + `boot` | **1.10.9** `normal_boot` | **no** |
+| mtd5 | `system` | `rootfs` (`ubi0_0`) | 2.3.9 `normal_fs` | yes (`ubiupdatevol`) |
+| mtd6 | `system_b` | `rootfs` (9.1 MiB) | **1.10.9** `recovery_fs` | **no** |
+| mtd7 | `model` | `model` | 2.3.9 `model` | yes (reformat + `ubimkvol 130MiB`) |
+
+So `boot_b`/`system_b` is **not** an A/B copy of the system but a **recovery
+slot frozen at the factory image 1.10.9** (2022-03-24): 1.10.9's kernel plus
+1.10.9's recovery RootFS, never touched by later OTAs. That also explains the
+30 MiB `system_b` — it only ever holds the ~10 MiB recovery SquashFS. The OTA
+`recovery_fs` section is used **transiently** (mounted from `/tmp`) and is not
+flashed.
+
+### Vendor flash flow (traced 2026-12-01)
+
+Two stages, switched by the boot flag in `sys` (`ubi2_0`, LEB 0:
+`boot_mode1` = normal mtd3+mtd5, `boot_mode2` = recovery mtd4+mtd6):
+
+1. **Normal system** — `download_fw_hook_v3.sh` (medusa hook) caches the
+   station version, writes `boot_mode2`, queries the OTA API
+   (`plat=QJ2077`, `module=fw0`, real `sn`/`mac`) and **reboots into
+   recovery**.
+2. **Recovery system** — `mount_data.sh` attaches `system` (mtd5) as **`ubi4`**
+   (in normal mode it is `ubi0`). The recovery downloads `/tmp/fw.bin`; if no
+   update starts within 10 min, `ota.sh` writes `boot_mode1` and reboots back.
+   The package's `pre_upgrade_script` mounts the new `recovery_fs` from
+   `/tmp/recovery`, rewrites medusa's config to use its tools, extracts the
+   blobs and pushes MCU, station, structured-light and DSP over `mdsctl`, then
+   runs `/tmp/recovery/usr/bin/fw_upgrade.sh`, which
+   - keeps `boot_mode2` set (an interruption lands in recovery again),
+   - `ubiformat`s mtd7 and writes `model` into a new static 130 MiB volume,
+   - `flash_eraseall` + `ubiformat -f normal_boot.img` on **mtd3**,
+   - `ubiupdatevol /dev/ubi4_0 root_fs.img` — the **static rootfs volume on
+     mtd5 is replaced in place** (no reformat, so its UBI erase counters stay),
+   - on success writes `boot_mode1`, runs `post_upgrade_script` (clears the
+     station-skip marker, `sync`) and reboots.
+
+On a failure it records an error code in `/data/log/fw_mark` (33–39) and
+reboots — still in recovery mode. In normal boot, `mount_data.sh` clears a
+boot counter in a SoC register (`devmem 0xA600020C w 0`) once `/data` is
+mounted; U-Boot evidently falls back to recovery when that counter is not
+cleared.
+
+The `/usr/bin/fw_upgrade.sh` inside `normal_fs` (and `recovery_fs`'s
+`/etc/rc.d/fw_upgrade.sh`) are **legacy** A/B and eMMC paths
+(`ubi.mtd=5` → write mtd4/mtd6 …) that the current OTA does not use —
+`pre_upgrade_script` redirects medusa's `do_update_hook` to the recovery copy.
+
+**Consequences for M2.5 (own RootFS):**
+
+- A repacked OTA with our `normal_fs` writes exactly mtd5 (plus mtd3/mtd7 with
+  stock content) — the same target as a manual `ubiupdatevol` of `ubi0_0`.
+- The independent 1.10.9 recovery slot survives every OTA and is the fallback
+  if our RootFS fails to boot (boot counter → recovery). It is old: its
+  recovery networking/OTA stack is 1.10.9, so recovering from it means
+  re-running an OTA (or a stock `ubiupdatevol`) from there.
+- The new image must keep `mount_data.sh`'s boot-counter clear, or the unit
+  falls back to recovery on every boot.
 
 ### Still open
 
-1. Unpack the SquashFS sections (`unsquashfs`, not yet installed) to inventory
-   the boot/recovery/model trees and the MCU/DSP blob formats.
-2. Reconcile the full-image flash with the partition sizes: `fw_upgrade.sh`
-   writes the **inactive** A/B slot, yet `system_b` (mtd6) is only ~30 MiB while
-   `normal_fs` is 79 MiB — determine whether a full OTA reflashes the active
-   system from the mounted recovery instead. This fixes the post-flash slot
-   state before the repack route is chosen as the M2.5 method.
-3. Diff consecutive versions per section to see which vendor components the
-   Valetudo X1 port depends on.
+1. Diff consecutive versions per section to see which vendor components the
+   Valetudo X1 port depends on (all nine packages decrypt with
+   `make x1-firmware-decrypt`).
+2. Confirm the U-Boot side of the fallback (boot-counter threshold, how
+   `boot_mode1/2` select mtd3+mtd5 vs. mtd4+mtd6) from the `uboot` (mtd1) dump
+   or the UART boot log.
+3. Identify the `dsp_ZH` format (padding + high entropy; likely vendor
+   container) — only needed if the DSP is ever replaced.
 
 Flashing any image stays behind the separate M2.5 approval gate in
 [x1_omni_m2.md](x1_omni_m2.md).
