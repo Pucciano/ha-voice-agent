@@ -8,7 +8,7 @@
 	ww-import ww-scan ww-review ww-features ww-train ww-evaluate \
 	x1-console x1-login x1-backup x1-ssh x1-push x1-firmware \
 	x1-firmware-verify x1-firmware-inspect x1-firmware-decrypt \
-	x1-firmware-pack x1-image x1-stage-ota x1-test
+	x1-firmware-pack x1-image x1-stage-ota x1-ota-server x1-test
 
 ESPHOME_VERSION := 2026.9.0
 ESPHOME := uvx --from esphome==$(ESPHOME_VERSION) esphome
@@ -269,6 +269,14 @@ x1-image:
 # flashing is the M2.5b gate). FILE defaults to the newest built image.
 x1-stage-ota:
 	scripts/x1_stage_ota.sh $(FILE) $(ARGS)
+
+# Serve a built package to the robot like the Ecovacs OTA server (the full image
+# is too big for /data, so recovery downloads it to /tmp). Needs the robot to be
+# able to reach the Mac (an isolation exception) and DNS/hosts pointing
+# portal-ww.ecouser.net at the server. Serves only; flashing is the M2.5b gate.
+# Binding :443 needs sudo; use ARGS="--port 8443" for an unprivileged test port.
+x1-ota-server:
+	python3 -I scripts/x1_ota_server.py $(if $(FILE),--package $(FILE)) $(ARGS)
 
 x1-test:
 	uvx --python 3.12 --from pytest==8.3.5 pytest -q -p no:cacheprovider tests/x1

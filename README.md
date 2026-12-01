@@ -345,6 +345,7 @@ make x1-firmware-decrypt FILE=<pkg.bin> [OUT=<dir>]   # decrypt the OTA sections
 make x1-firmware-pack FILE=<stock.bin> OUT=<out.bin> REPLACE=<name>=<plaintext> [SET=<key>=<val>]   # repack the OTA container
 make x1-image FILE=<stock.bin>   # build a flashable OTA with Dropbear baked into the RootFS (offline; no device write)
 make x1-stage-ota [FILE=<pkg.bin>]   # transfer a built OTA to /data/fw.bin over SSH (transfer only; flashing is gated)
+make x1-ota-server [FILE=<pkg.bin>] [ARGS="--port 8443 --host <ip>"]   # serve a built OTA like the vendor server (recovery downloads to /tmp)
 make x1-test          # X1 OMNI tooling tests
 ```
 
