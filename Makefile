@@ -7,7 +7,8 @@
 	ww-setup ww-preview ww-samples ww-record ww-record-negative ww-pull \
 	ww-import ww-scan ww-review ww-features ww-train ww-evaluate \
 	x1-console x1-login x1-backup x1-ssh x1-push x1-firmware \
-	x1-firmware-verify x1-firmware-inspect x1-firmware-decrypt x1-test
+	x1-firmware-verify x1-firmware-inspect x1-firmware-decrypt \
+	x1-firmware-pack x1-image x1-test
 
 ESPHOME_VERSION := 2026.9.0
 ESPHOME := uvx --from esphome==$(ESPHOME_VERSION) esphome
@@ -243,6 +244,26 @@ x1-firmware-inspect:
 x1-firmware-decrypt:
 	$(if $(FILE),,$(error Set FILE=<package.bin>))
 	python3 -I scripts/x1_firmware_decrypt.py $(if $(OUT),-o $(OUT),--list) $(FILE)
+
+# Repack a stock package, replacing sections (plaintext) and/or manifest fields.
+#   make x1-firmware-pack FILE=<stock.bin> OUT=<out.bin> \
+#       REPLACE=normal_fs=<plaintext> SET=release_date=<date>
+x1-firmware-pack:
+	$(if $(FILE),,$(error Set FILE=<stock.bin>))
+	$(if $(OUT),,$(error Set OUT=<out.bin>))
+	python3 -I scripts/x1_firmware_pack.py $(FILE) -o $(OUT) \
+		$(if $(REPLACE),--replace $(REPLACE)) $(if $(SET),--set $(SET))
+
+# Build a flashable OTA that bakes Dropbear SSH into the RootFS (offline; no
+# device write - flashing stays behind the M2.5 gate). Needs docker + openssl.
+X1_DROPBEAR ?= $(HOME)/x1-omni-tools/dropbear/dropbearmulti
+X1_AUTH_KEYS ?= $(HOME)/x1-omni-tools/dropbear/authorized_keys
+X1_IMAGE_OUT ?= $(HOME)/x1-omni-tools/m2.5
+x1-image:
+	$(if $(FILE),,$(error Set FILE=<stock-package.bin>))
+	python3 -I scripts/x1_build_image.py $(FILE) \
+		--dropbear $(X1_DROPBEAR) --authorized-keys $(X1_AUTH_KEYS) \
+		--out $(X1_IMAGE_OUT) $(ARGS)
 
 x1-test:
 	uvx --python 3.12 --from pytest==8.3.5 pytest -q -p no:cacheprovider tests/x1
