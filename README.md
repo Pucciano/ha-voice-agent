@@ -301,10 +301,13 @@ Further setup and operational guides live in the `docs/` directory:
   reference for building our own Valetudo image, records the OTA API update
   path, and documents the decrypted container format and the on-device flash
   flow.
-- `docs/x1_omni_m2.md` (M2.5a) builds a flashable OTA that bakes Dropbear SSH
+- `docs/x1_omni_m2.md` (M2.5) builds a flashable OTA that bakes Dropbear SSH
   into the RootFS, repacked into the vendor container so the stock updater
-  installs it (USB stick → recovery). Built and verified offline; no device
-  write (flashing is the M2.5b gate).
+  installs it (local HTTP OTA server → recovery). Flashed on the unit; Dropbear
+  auto-starts at boot.
+- `docs/x1_omni_valetudo.md` (M3) is the plan for running Valetudo on the X1:
+  the local control surface (`medusa`/`mdsctl`/ROS), the cloud stack to
+  displace, and the image-overlay deployment model reusing the M2.5 pipeline.
 
 ## Makefile helpers
 
