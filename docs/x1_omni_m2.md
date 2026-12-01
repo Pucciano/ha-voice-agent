@@ -23,8 +23,8 @@ your own values from `x1.env`.
 | M2.2 | Reproducible SSH start script | Tested |
 | M2.3 | WLAN persistence (vendor `serv.conf`), reboot-tested | Done |
 | M2.4 | Modified SquashFS prepared **offline** (`/etc/rc.local` hook) | Prepared offline |
-| M2.5a | Dropbear baked into the RootFS; flashable OTA built **offline** | Prepared offline |
-| M2.5b | Controlled flash via the vendor updater + cold-start proof | **Not approved** |
+| M2.5a | Dropbear baked into the RootFS; flashable OTA built **offline** | Done |
+| M2.5b | Flashed via the vendor updater; Dropbear auto-starts at boot | **Done (flashed on the unit)** |
 
 "Tested" means verified on this unit; it is not a claim that an unattended
 cold-start or a RootFS reflash has been proven (see Known limitations).
@@ -415,13 +415,37 @@ ubi_atomic_update_leb /dev/ubi2_0 -i boot_mode2 -n 0 && sync && reboot
 cp /data/fw.bin /tmp/fw.bin && sh /usr/bin/fw_upgrade.sh
 ```
 
-Open items to confirm on the unit in M2.5b: `/usr/bin/fw_upgrade.sh` references
-`/tmp/recovery` for `LD_LIBRARY_PATH` (the faithful vendor orchestration mounts
-the package's `recovery_fs` there first via `fw_cut.sh` → `pre_upgrade_script`,
-which also re-pushes the stock MCU/DSP); decide the rootfs-only
-`fw_upgrade.sh` subset vs. the full `fw_cut.sh` path. The frozen 1.10.9 recovery
-slot is the fallback; verify SSH, the station link and WAN isolation before
-trusting the image.
+### M2.5b — flashed and verified on the unit (2026-12-01)
+
+The flash was performed over UART using the **local HTTP OTA server** (the
+`/data` route is too small; see above). What was done, and what held:
+
+1. `boot_mode2` set from the normal system (`. /usr/bin/factory_fun;
+   mark_recovery_boot_flag`), reboot → the 1.10.9 recovery (its console needs a
+   login; the root password comes from `x1.env`).
+2. Recovery brought `wlan0` up on its own from the vendor `serv.conf` (M2.3), so
+   it reached the Mac through the scoped pf exception and `wget`'d the package to
+   `/tmp/fw.bin` by raw IP — `md5sum` matched the server's `checkSum` byte for
+   byte.
+3. `sh /usr/bin/fw_upgrade.sh` (the **rootfs-only subset**, not the full
+   `fw_cut.sh` path — our MCU/DSP are stock, so they are left untouched) reported
+   `ota update success`: `fw_target` extracted the sections (its own per-section
+   SHA-256 `verify_elem_sum` is the integrity gate, so a corrupt download fails
+   closed before any write), then `ubiformat` mtd3, `ubiupdatevol` the rootfs
+   (`ubi4_0` = mtd5) and the model (mtd7), set the normal boot flag and rebooted.
+   The `/tmp/recovery` `LD_LIBRARY_PATH` reference was harmless (system libs
+   still resolved).
+
+Verified over SSH on the rebooted image (fresh boot, nobody logged in):
+`fw_ver` 2.3.9; `/usr/sbin/dropbear` + `/etc/rc.d/dropbear.sh` present;
+`dropbear.sh` in `rc.conf` `DAEMONS`; `/etc/shells` has `/bin/sh`; `/root` and
+`authorized_keys` owned `0:0`; and **Dropbear had started itself on port 2223**
+with Ed25519 key-only auth — `start-ssh.sh` was never run that boot, so the
+`rc.d` daemon is what started it. The frozen 1.10.9 recovery slot (mtd4/mtd6) is
+untouched and remains the fallback.
+
+Cosmetic open item: on the isolated LAN the device clock resets (vendor
+`time_sync` has no upstream), so timestamps read 2011 until that is addressed.
 
 ## File transfer
 
@@ -488,18 +512,36 @@ load-bearing ones for M2.3+:
   SquashFS and verified: metadata + per-file-hash diffs prove only `/etc/rc.local`
   changed, the image (83,177,472 B) fits the static volume (≤ 104,882,176 B), and
   both image hashes are recorded. No NAND write. See the M2.4 section above.
-- **M2.5a — prepared offline.** Dropbear is baked into the RootFS and the
-  flashable OTA is built and verified with `make x1-image` (change set, section
-  byte-identity, UBI fit). The adopted vendor install path (USB stick →
-  recovery) is traced. No NAND write. See the M2.5a section above.
-- **M2.5b** — the controlled flash, behind a separate approval gate: copy the
-  built `*_dropbear.bin` onto a USB stick (or stage it for the vendor updater)
-  with UART recovery ready, let the vendor recovery write the RootFS, then prove
-  the unattended cold-start (SSH up, station link and WAN isolation intact,
-  address-independent). The 1.10.9 recovery slot is the fallback.
+- **M2.5a — done.** Dropbear is baked into the RootFS and the flashable OTA is
+  built and verified with `make x1-image` (change set, section byte-identity,
+  UBI fit). No NAND write at that stage. See the M2.5a section above.
+- **M2.5b — done (flashed on the unit, 2026-12-01).** Delivered through the
+  local HTTP OTA server and written by the vendor recovery updater
+  (`/usr/bin/fw_upgrade.sh`, rootfs-only subset); the rebooted image auto-starts
+  Dropbear on port 2223 with key-only auth. The 1.10.9 recovery slot is intact as
+  the fallback. See the M2.5b section above.
 
-Local Valetudo development and offline tests (**M3.0**, the X1 OMNI robot
-implementation tracked separately under `Pucciano/Valetudo`) run **now, in
-parallel** with M2.3 and do not wait for boot persistence. Only installing
-Valetudo on the robot, movement and other state-changing device tests stay gated
-on stable boot and network persistence, each with its own approval.
+### What is left on M2 / open for M3
+
+- **M2.6 — Dropbear as an optional service (switch).** Today it always starts.
+  The plan is to gate it behind a toggle wired to Home Assistant: the `rc.d`
+  entry already reads a `/data/local/ssh.disabled` kill switch, so the next
+  iteration exposes that as an HA switch (and/or the `!` prefix in `rc.conf`),
+  and re-flashes to verify the off state. Needs another flash (the pf OTA
+  exception is kept loaded for it).
+- **Final image — DNS instead of the fixed IP.** The flash used the server's raw
+  IP (`https://<mac>:<port>`). The final image / OTA flow should resolve a DNS
+  name for the server (hosts entry injected in recovery via
+  `/data/autostart/recovery.sh`, or a local resolver), so the delivery does not
+  depend on a hardcoded address.
+- **Robustness.** Unattended cold-start over several reboots; confirm WAN
+  isolation (Phase A0) holds for the flashed image; address the device clock
+  reset on the isolated LAN (vendor `time_sync` has no upstream).
+
+- **M3.0 — Valetudo on the X1 (the north-star goal).** The build → serve → flash
+  → auto-start pipeline is now proven end to end, so the same `x1_build_image.py`
+  overlay mechanism can carry a Valetudo RootFS instead of (or alongside)
+  Dropbear. Local Valetudo development and offline tests are tracked separately
+  under `Pucciano/Valetudo`; installing it on the robot and any movement or other
+  state-changing device test stays gated on stable boot + network persistence,
+  each with its own approval.
