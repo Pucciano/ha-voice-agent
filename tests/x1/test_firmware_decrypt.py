@@ -109,6 +109,24 @@ def test_main_list_prints_manifest_and_names(tmp_path, capsys):
     assert "normal_fs" in out
 
 
+@openssl_required
+def test_main_list_tolerates_pre_2_3_manifest_without_fw_product(tmp_path, capsys):
+    # Packages up to 1.14.7 ship a manifest with no "fw_product" key.
+    manifest = {
+        "product": "zj-test",
+        "fw_ver": "1.10.9",
+        "release_date": "2022-03-24",
+        "sections": [{"name": "recovery_fs"}],
+    }
+    blob = record("0133", json.dumps(manifest).encode()) + record("1133", b"hsqs")
+    path = tmp_path / "fw.bin"
+    path.write_bytes(blob)
+    assert dec.main([str(path), "--list"]) == 0
+    out = capsys.readouterr().out
+    assert "? zj-test fw 1.10.9 mcu ?" in out
+    assert "recovery_fs" in out
+
+
 def test_main_requires_list_or_output(tmp_path):
     path = tmp_path / "fw.bin"
     path.write_bytes(b"x")
