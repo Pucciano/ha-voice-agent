@@ -23,7 +23,8 @@ your own values from `x1.env`.
 | M2.2 | Reproducible SSH start script | Tested |
 | M2.3 | WLAN persistence (vendor `serv.conf`), reboot-tested | Done |
 | M2.4 | Modified SquashFS prepared **offline** (`/etc/rc.local` hook) | Prepared offline |
-| M2.5 | Controlled RootFS flash | **Not approved** |
+| M2.5a | Dropbear baked into the RootFS; flashable OTA built **offline** | Prepared offline |
+| M2.5b | Controlled flash via the vendor updater + cold-start proof | **Not approved** |
 
 "Tested" means verified on this unit; it is not a claim that an unattended
 cold-start or a RootFS reflash has been proven (see Known limitations).
@@ -213,6 +214,96 @@ Still open: deploy `start.sh` to `/data/local/` (retiring the old WLAN-reconfigu
 bootstrap, now redundant), and the M2.5 flash + unattended cold-start proof (SSH up,
 station link intact, isolation intact), done together with UART attached.
 
+## M2.5a — Dropbear baked into the RootFS, flashable OTA built offline
+
+M2.4 staged Dropbear on `/data` and hooked `/etc/rc.local`. M2.5a instead
+**bakes Dropbear into the RootFS image** and ships it as a repacked **vendor OTA
+package**, so the robot installs it through the stock updater (next section)
+rather than a manual `ubiupdatevol`. Built and verified entirely on the Mac;
+**no NAND write** — that is the M2.5b gate.
+
+`scripts/x1_build_image.py` takes a **stock** OTA package (from
+`x1_firmware_fetch.py`), decrypts `normal_fs`, rebuilds the SquashFS with the
+overlay below inside `alpine:3.23` (as root, so the factory ownership uid 121 /
+gid 129 is preserved on every untouched file), and repacks the container with
+`scripts/x1_firmware_pack.py` — every other section (boot, recovery, model,
+MCU/DSP, scripts) is copied **byte-for-byte** from the stock package.
+
+Overlay (and a metadata + per-file-SHA-256 diff proves exactly this set changed):
+
+```text
++ /usr/sbin/dropbearmulti      static aarch64 binary (0:0, 755)
++ /usr/sbin/dropbear           -> dropbearmulti
++ /usr/sbin/dropbearkey        -> dropbearmulti
++ /root/.ssh/authorized_keys   client PUBLIC key (0:0, 600)
++ /etc/rc.d/dropbear.sh        daemon start script (scripts/x1/device/dropbear.sh)
+~ /root, /root/.ssh            re-owned 0:0 (Dropbear's strict path check)
+~ /etc/shells                  append /bin/sh (root's login shell)
+~ /etc/rc.conf                 register dropbear.sh in DAEMONS
+```
+
+Design decisions:
+
+- **Autostart via a native `rc.d` daemon.** `dropbear.sh` is added to
+  `/etc/rc.conf` `DAEMONS` after the WLAN daemons; `/etc/rc.sysinit` starts it
+  on every boot. It self-backgrounds, so the boot daemon loop is never delayed
+  while it waits (bounded) for the vendor WLAN stack (M2.3) to give `wlan0` an
+  address, then binds Dropbear **to that address only** (off the `wlan1` AP) on
+  port 2223, key-only. During development it **always** starts; the planned
+  optional-service switch is the `!` prefix on the `rc.conf` entry (a
+  `/data/local/ssh.disabled` file is a no-reflash dev kill switch).
+- **No bind-mounts.** Because the image now owns `/root` and `/root/.ssh` as
+  `0:0` and lists `/bin/sh` in `/etc/shells`, Dropbear's `authorized_keys`
+  path/shell checks pass natively — the two RAM bind-mounts M2.2 needed are gone.
+- **Only public key material in the image.** The baked `authorized_keys` is the
+  client's public key. The **private host key is never shipped**: `dropbear.sh`
+  generates an Ed25519 host key on `/data` on first boot if it is absent. No
+  secret enters the image or this repository.
+- **Same-version reinstall.** The repack stamps a fresh `release_date` in the
+  manifest (default: build time) so the vendor USB path does not skip it (see
+  next section); `product` and `fw_ver` are unchanged, so the recovery
+  product-match check still passes.
+
+The build writes the package and a `build_report.json` (hashes, change set, UBI
+fit) **outside** the repository (`~/x1-omni-tools/m2.5` by default). The image
+and the firmware are **never** committed.
+
+```bash
+make x1-image FILE=<stock-package.bin>     # writes <...>_dropbear.bin + report
+```
+
+Verified for the 2.3.9 package: change set is exactly the overlay above and
+nothing else; `normal_fs` round-trips out of the packed container unchanged;
+every other section is byte-identical to the stock package; the modified
+RootFS (≈ 83.7 MiB) fits the static UBI volume (≤ 104,882,176 B).
+
+## How the firmware update is applied (vendor workflow adopted)
+
+We adopt the Ecovacs updater unchanged and only supply our own package. Both
+vendor entry points reach the same recovery-mode flash (traced in
+[x1_omni_firmware.md](x1_omni_firmware.md), "Vendor flash flow"):
+
+1. **USB stick (the offline path we control).** A `udev` rule runs
+   `/usr/bin/udisk.sh start` on insert. With no `<product>/<product>.sh` on the
+   stick it takes `custom_udisk_ota`: the newest file whose name contains the
+   product string (`zj2102-x3-t10`) is copied to `/tmp/fw.bin`, the package
+   `product` is matched against `/etc/fw.manifest`, the boot flag is set to
+   `boot_mode2` and the robot reboots into recovery, which runs
+   `fw_cut.sh` → `pre_upgrade_script` → `fw_upgrade.sh` and writes the RootFS.
+   **No certificate** is required on this branch, and **no signature** gates the
+   package. **Gotcha:** `custom_udisk_ota` skips a package whose `product`,
+   `fw_ver` **and** `release_date` all equal the installed ones — hence the
+   `release_date` bump above for a same-version image.
+2. **App / cloud OTA.** `download_fw_hook_v3.sh` queries the OTA API and
+   downloads to `/tmp/fw.bin`, then the identical recovery flow. On the isolated
+   LAN this path is not used to deliver our image; the USB path is.
+
+So the installation is: `make x1-image` → copy the resulting `*_dropbear.bin`
+onto a FAT USB stick → insert it into the robot. The recovery writes `mtd3`
+(boot) and `ubiupdatevol`s the RootFS on `mtd5` in place; the independent 1.10.9
+recovery slot (`mtd4`/`mtd6`) is the fallback. **Performing that insert/flash is
+the M2.5b gate** (UART attached, cold-start proof) and is not done here.
+
 ## File transfer
 
 Files are moved to and from the robot over the **existing SSH** connection
@@ -278,10 +369,15 @@ load-bearing ones for M2.3+:
   SquashFS and verified: metadata + per-file-hash diffs prove only `/etc/rc.local`
   changed, the image (83,177,472 B) fits the static volume (≤ 104,882,176 B), and
   both image hashes are recorded. No NAND write. See the M2.4 section above.
-- **M2.5** — the controlled RootFS flash, behind a separate approval gate: deploy
-  `start.sh` to `/data/local/`, `ubiupdatevol` the modified image with UART recovery
-  ready, then prove the unattended cold-start (SSH up, station link and WAN isolation
-  intact, address-independent).
+- **M2.5a — prepared offline.** Dropbear is baked into the RootFS and the
+  flashable OTA is built and verified with `make x1-image` (change set, section
+  byte-identity, UBI fit). The adopted vendor install path (USB stick →
+  recovery) is traced. No NAND write. See the M2.5a section above.
+- **M2.5b** — the controlled flash, behind a separate approval gate: copy the
+  built `*_dropbear.bin` onto a USB stick (or stage it for the vendor updater)
+  with UART recovery ready, let the vendor recovery write the RootFS, then prove
+  the unattended cold-start (SSH up, station link and WAN isolation intact,
+  address-independent). The 1.10.9 recovery slot is the fallback.
 
 Local Valetudo development and offline tests (**M3.0**, the X1 OMNI robot
 implementation tracked separately under `Pucciano/Valetudo`) run **now, in
