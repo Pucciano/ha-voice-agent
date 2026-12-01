@@ -279,30 +279,70 @@ RootFS (≈ 83.7 MiB) fits the static UBI volume (≤ 104,882,176 B).
 
 ## How the firmware update is applied (vendor workflow adopted)
 
-We adopt the Ecovacs updater unchanged and only supply our own package. Both
-vendor entry points reach the same recovery-mode flash (traced in
-[x1_omni_firmware.md](x1_omni_firmware.md), "Vendor flash flow"):
+We adopt the Ecovacs updater unchanged and only supply our own package. The
+flash always runs in the **recovery** system (the running RootFS on `mtd5`
+cannot be rewritten while it is mounted as `/`): the normal system sets the
+boot flag `boot_mode2` in `sys` (`ubi2_0`) and reboots; U-Boot then boots the
+recovery slot (`mtd4`/`mtd6`), which does the write and sets `boot_mode1` back.
+On this unit the recovery is the frozen **1.10.9** image. Its
+`/usr/bin/fw_upgrade.sh` reads **`/tmp/fw.bin`** and is **UBI-aware**
+(`fw_target` extract → `ubiformat -f` `mtd3`, `ubiupdatevol` the rootfs
+`ubi4_0` = `mtd5`, and reformat + rewrite `model` on `mtd7`). The legacy
+`/etc/rc.d/fw_upgrade.sh` does raw `dd` to the partitions and must **not** be
+used on NAND — it would corrupt the UBI layout.
 
-1. **USB stick (the offline path we control).** A `udev` rule runs
-   `/usr/bin/udisk.sh start` on insert. With no `<product>/<product>.sh` on the
-   stick it takes `custom_udisk_ota`: the newest file whose name contains the
-   product string (`zj2102-x3-t10`) is copied to `/tmp/fw.bin`, the package
-   `product` is matched against `/etc/fw.manifest`, the boot flag is set to
-   `boot_mode2` and the robot reboots into recovery, which runs
-   `fw_cut.sh` → `pre_upgrade_script` → `fw_upgrade.sh` and writes the RootFS.
-   **No certificate** is required on this branch, and **no signature** gates the
-   package. **Gotcha:** `custom_udisk_ota` skips a package whose `product`,
-   `fw_ver` **and** `release_date` all equal the installed ones — hence the
-   `release_date` bump above for a same-version image.
-2. **App / cloud OTA.** `download_fw_hook_v3.sh` queries the OTA API and
-   downloads to `/tmp/fw.bin`, then the identical recovery flow. On the isolated
-   LAN this path is not used to deliver our image; the USB path is.
+The package reaches `/tmp/fw.bin` **in recovery** by one of:
 
-So the installation is: `make x1-image` → copy the resulting `*_dropbear.bin`
-onto a FAT USB stick → insert it into the robot. The recovery writes `mtd3`
-(boot) and `ubiupdatevol`s the RootFS on `mtd5` in place; the independent 1.10.9
-recovery slot (`mtd4`/`mtd6`) is the fallback. **Performing that insert/flash is
-the M2.5b gate** (UART attached, cold-start proof) and is not done here.
+1. **USB stick on the micro-USB (OTG) port.** The single USB port is OTG
+   (`dr_mode = otg`, `hobot,sunrise3-dwc3`), its role switched automatically by
+   the ID pin (`extcon`/`linux,extcon-usb-gpio`, `/soc/usb-id`): a plain cable to
+   a PC → device mode (ADB); an **OTG adapter** (ID grounded) + USB stick → host
+   mode, so the stick enumerates as `sd*`. A `udev` rule then runs
+   `/usr/bin/udisk.sh start`; with no `<product>/<product>.sh` on the stick it
+   takes `custom_udisk_ota`, which copies the newest file whose name contains
+   `zj2102-x3-t10` to `/tmp/fw.bin`, matches `product` against `/etc/fw.manifest`,
+   sets `boot_mode2` and reboots. **The stick must stay inserted:** recovery's
+   own `udisk.sh` re-copies it to `/tmp/fw.bin`. **No certificate, no signature.**
+   **Gotcha:** `custom_udisk_ota` skips a package whose `product`, `fw_ver` AND
+   `release_date` all equal the installed ones — hence the `release_date` bump.
+   (Hardware caveat: whether the micro-USB supplies VBUS for a bus-powered stick
+   or needs a powered OTG hub is unverified on the board.)
+2. **App / cloud OTA.** `download_fw_hook_v3.sh` queries the OTA API and, in
+   recovery, `wget`s the package to `/tmp/fw.bin`. On the isolated LAN this would
+   require pointing the OTA host at a local server; not used here.
+3. **SSH staging + UART trigger (no USB, the path we prepare).** See below.
+
+### SSH transfer (prepared; flash is M2.5b)
+
+`scripts/x1_stage_ota.sh` (`make x1-stage-ota`) transfers the built package to
+**`/data/fw.bin`** over the existing SSH link using the verified push
+(`x1_push.sh`: path checks, noclobber, remote SHA-256 compare, atomic rename).
+`/data` survives the reboot into recovery. This is **transfer only** — the
+script never sets a boot flag, reboots, or writes NAND.
+
+```bash
+make x1-image                 # build (or reuse) the package
+make x1-stage-ota             # push newest *_dropbear.bin -> /data/fw.bin (SSH)
+```
+
+The flash itself is the approval-gated **M2.5b** step, run with the **UART**
+attached (our Dropbear is in the normal RootFS, **not** in the 1.10.9 recovery,
+so recovery has no SSH):
+
+```sh
+# normal system: enter recovery
+ubi_atomic_update_leb /dev/ubi2_0 -i boot_mode2 -n 0 && sync && reboot
+# recovery shell (UART): feed the vendor updater from the staged file
+cp /data/fw.bin /tmp/fw.bin && sh /usr/bin/fw_upgrade.sh
+```
+
+Open items to confirm on the unit in M2.5b: `/usr/bin/fw_upgrade.sh` references
+`/tmp/recovery` for `LD_LIBRARY_PATH` (the faithful vendor orchestration mounts
+the package's `recovery_fs` there first via `fw_cut.sh` → `pre_upgrade_script`,
+which also re-pushes the stock MCU/DSP); decide the rootfs-only
+`fw_upgrade.sh` subset vs. the full `fw_cut.sh` path. The frozen 1.10.9 recovery
+slot is the fallback; verify SSH, the station link and WAN isolation before
+trusting the image.
 
 ## File transfer
 
