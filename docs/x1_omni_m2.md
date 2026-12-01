@@ -307,10 +307,65 @@ The package reaches `/tmp/fw.bin` **in recovery** by one of:
    `release_date` all equal the installed ones — hence the `release_date` bump.
    (Hardware caveat: whether the micro-USB supplies VBUS for a bus-powered stick
    or needs a powered OTG hub is unverified on the board.)
-2. **App / cloud OTA.** `download_fw_hook_v3.sh` queries the OTA API and, in
-   recovery, `wget`s the package to `/tmp/fw.bin`. On the isolated LAN this would
-   require pointing the OTA host at a local server; not used here.
-3. **SSH staging + UART trigger (no USB, the path we prepare).** See below.
+2. **Local HTTP OTA server (the vendor network path, kept on-LAN).** See the
+   dedicated section below — this is the delivery we prepare for the full image.
+3. **SSH staging + UART trigger (no USB, small artifacts).** See below.
+
+### Local HTTP OTA server (prepared; flash is M2.5b)
+
+The full image does not fit on `/data`, so the cleanest "adopt the vendor
+workflow" delivery is the vendor's own **network** path: the robot's recovery
+`wget`s the package into `/tmp` (tmpfs, 493 MiB) from the OTA server. We stand in
+for that server on the hotspot. The contract, reverse-engineered from the
+on-device `download_fw_hook_v3.sh` (1.10.9 recovery), is:
+
+```text
+GET https://portal-ww.ecouser.net:443/api/ota/products/wukong/class/<model>/firmware/latest.json?ver=<cur>&module=fw0
+  -> { "version": <string, MUST differ from installed>, "force": false,
+       "fw0": { "size": <int bytes>, "checkSum": "<md5 hex>", "url": "<package url>" } }
+GET <fw0.url>   -> the package bytes
+```
+
+The robot then checks `md5sum(package) == fw0.checkSum` and that `version`
+differs from the installed one (else error 26), and runs the normal recovery
+flash. `wget` uses `--no-check-certificate`, so a self-signed cert is fine.
+`DOMAIN_NAME` is hardcoded by country (`portal-ww.ecouser.net` outside ZH), and
+`model` is the device's `eco_iot.type`.
+
+[`scripts/x1_ota_server.py`](../scripts/x1_ota_server.py) (`make x1-ota-server`)
+serves exactly these two requests (any `class/<model>` path), auto-generating a
+self-signed cert, computing the package size + md5, and advertising a `version`
+that differs from the package's own (`<fw_ver>-db1`). It only serves files — no
+device write. Locally verified: the JSON matches the `fw0.size`/`checkSum`/`url`
+contract and the served bytes md5-match (`tests/x1/test_ota_server.py`).
+
+```bash
+sudo make x1-ota-server            # bind :443 on the hotspot (self-signed cert)
+make x1-ota-server ARGS="--port 8443 --host <hotspot-ip> --print-only"  # inspect
+```
+
+Two things must be arranged for the robot to use it (both **M2.5b**, with UART):
+
+1. **Reach the Mac — an isolation exception.** The development-LAN isolation
+   ([x1_omni_isolation.md](x1_omni_isolation.md)) deliberately drops everything
+   the robot LAN *starts* toward the Mac (`block drop in quick on bridge100 all`),
+   which is exactly a robot→Mac OTA download. This was confirmed on the unit: with
+   the server up on the hotspot, the robot's `wget` SYN to the Mac is blackholed
+   (the macOS application firewall is off; the drop is pf/Internet-Sharing). A
+   **scoped, temporary** pass rule ahead of the block is required, e.g. allow
+   only `proto tcp from <robot> to (bridge100) port { 443 }` for the flash
+   window, then remove it. Loading pf needs `sudo` (run from the user's terminal);
+   this narrow hole is a deliberate, reviewed exception to the isolation.
+2. **Resolve `portal-ww.ecouser.net` to the server.** On the isolated LAN the
+   name does not resolve. Point it at the server by a hosts entry injected in
+   recovery (recovery runs `/data/autostart/recovery.sh` if present — we control
+   `/data`), e.g. `echo "<hotspot-ip> portal-ww.ecouser.net" >> /etc/hosts`
+   before the download, or by a local resolver on the Mac. (A reachability test
+   can skip DNS by using the server's raw IP URL.)
+
+The trigger is then the vendor OTA start (`mdsctl fw '{"todo":"ota","act":"start"}'`
+after `startAutoOta`), which reboots to recovery and downloads from our server —
+still the **M2.5b** gate. The 1.10.9 recovery slot is the fallback.
 
 ### SSH transfer (prepared; flash is M2.5b)
 
