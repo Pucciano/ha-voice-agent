@@ -1,6 +1,6 @@
 # Bluetooth proxy for Home Assistant (docs/ble_proxy.md). Built on the proxy
 # host, the Jetson or a Raspberry Pi with a 64-bit OS:
-#   docker build -t aivi/ble-proxy:0.1.0 services/ble_proxy
+#   docker build -t aivi/ble-proxy:0.1.1 services/ble_proxy
 FROM python:3.12-slim-bookworm
 
 # The container runs its own BlueZ (5.66 in bookworm), so the host's version
