@@ -79,6 +79,17 @@ Uses in the living room:
 - A connection belongs to the API session that opened it. When Home
   Assistant disconnects or restarts, the proxy disconnects its devices and
   frees the slots.
+- Each connection has its own D-Bus connection in bleak, which only
+  `BleakClient.disconnect()` closes, also after the device dropped the link
+  itself (the mount does so whenever the TV plug cuts its power). The proxy
+  calls it for every lost device. Up to 0.1.0 it did not: every power cut
+  leaked one D-Bus connection, and after about five weeks the container's
+  bus hit its limit of 256 connections per user, so scanning and connecting
+  stopped while the container kept running (2026-11-28 to 2026-12-03).
+- Two watchdogs: the scanner is started again when it is off or hears
+  nothing for 120 s, and every 60 s a probe opens a fresh D-Bus connection.
+  After three refused probes in a row the proxy exits; the container stops
+  with it and the restart policy brings back a clean bus.
 - The device MAC in Home Assistant is the adapter's address. A dongle that
   moves to another host stays the same Home Assistant device.
 - Not supported: pairing and bonding (the mount uses a PIN over GATT), and
@@ -148,7 +159,7 @@ Build the image on the host and copy the compose file:
 ```bash
 ssh aivi@<jetson-ip> 'rm -rf /tmp/aivi-ble && mkdir /tmp/aivi-ble'
 scp -r services/ble_proxy compose/ble_proxy/docker-compose.yml aivi@<jetson-ip>:/tmp/aivi-ble/
-ssh aivi@<jetson-ip> docker build -t aivi/ble-proxy:0.1.0 /tmp/aivi-ble/ble_proxy
+ssh aivi@<jetson-ip> docker build -t aivi/ble-proxy:0.1.1 /tmp/aivi-ble/ble_proxy
 ```
 
 The first install creates the key. The line below makes a key on the Mac and
@@ -243,4 +254,6 @@ it logs device addresses when it connects.
 | Home Assistant: invalid encryption key | Key in Home Assistant differs from `.env` | Enter the key again in the ESPHome entry, or write a new one ([install](#install-or-update-the-proxy)) |
 | Proxy not discovered | mDNS does not cross VLANs, or a wrong `BLE_PROXY_ADDRESS` | Add it by IP; the log names the announced address |
 | Mount unavailable in Home Assistant | TV plug off | Expected; the TV power scripts switch the plug on first |
+| Bluetooth page: proxy not scanning, 0 devices, while the container runs | Container D-Bus full: `docker exec aivi-ble-proxy-ble-proxy-1 dbus-send --system --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames` says `maximum number of active connections` | `docker restart aivi-ble-proxy-ble-proxy-1`; from 0.1.1 the D-Bus probe does this by itself within about 3 minutes. Repeats point to a new leak: count the proxy's sockets (`ls -l /proc/<pid>/fd \| grep -c socket` in the container, about 10 when idle) |
+| Log `D-Bus refused 3 probes in a row` | As above | The container restarts by itself; look for the leak |
 | Log `adapter hci0 disappeared`, then `Waiting for hci0` | Dongle unplugged or driver gone; the container restarts and waits | Plug in; on the Jetson only with the Jetson off (driver crash), then check `aivi-ble-host status` |

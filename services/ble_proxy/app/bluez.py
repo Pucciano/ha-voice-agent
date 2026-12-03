@@ -11,6 +11,14 @@ BlueZ refuses writes to a Client Characteristic Configuration descriptor
 writes that descriptor after every notify request, because an ESP32 needs
 it, so such a write becomes StartNotify or StopNotify, or nothing when the
 characteristic is already in that state.
+
+bleak opens one D-Bus connection per BLE connection and closes it only in
+BleakClient.disconnect(), also when the peripheral dropped the link first
+(the mount does so whenever the TV plug cuts its power). The backend calls
+it for every lost device; a leak there filled the bus's limit of 256
+connections per user within weeks and stopped scanning and connecting. A
+probe opens a fresh connection every minute and ends the proxy when the bus
+keeps refusing, so the restart policy brings back a clean bus.
 """
 
 from __future__ import annotations
@@ -62,6 +70,11 @@ GATT_TIMEOUT = 30.0
 SCANNER_RETRY = 10.0
 # A running scanner that hears nothing for this long is started again.
 SCANNER_SILENCE = 120.0
+# The D-Bus probe: interval, timeout and failures in a row before the proxy
+# gives up.
+BUS_PROBE_INTERVAL = 60.0
+BUS_PROBE_TIMEOUT = 10.0
+BUS_PROBE_FAILURES = 3
 
 PROPERTY_BITS = {
     "broadcast": 0x01,
@@ -195,6 +208,9 @@ class BlueZBackend:  # pylint: disable=too-many-instance-attributes
         adapter: str,
         on_fatal: Callable[[str], None],
         client_factory: Callable[..., Any] = BleakClient,
+        bus_factory: Callable[[], Any] = functools.partial(
+            MessageBus, bus_type=BusType.SYSTEM
+        ),
     ) -> None:
         if not adapter.startswith("hci") or not adapter[3:].isdigit():
             raise ValueError(f"adapter must look like hci0: {adapter}")
@@ -202,6 +218,7 @@ class BlueZBackend:  # pylint: disable=too-many-instance-attributes
         self._index = int(adapter[3:])
         self._on_fatal = on_fatal
         self._client_factory = client_factory
+        self._bus_factory = bus_factory
         self._mac = ""
         self._mgmt: MgmtSocket | None = None
         self._scanner: BleakScanner | None = None
@@ -212,6 +229,8 @@ class BlueZBackend:  # pylint: disable=too-many-instance-attributes
         self._last_advertisement = time.monotonic()
         self._devices: dict[int, Device] = {}
         self._watchdog: asyncio.Task[None] | None = None
+        self._bus_watchdog: asyncio.Task[None] | None = None
+        self._releasing: set[asyncio.Task[None]] = set()
         self._bus: MessageBus | None = None
         self._on_advertisement: Callable[[RawAdvertisement], None] = _ignore
         self._on_scanner_state: Callable[[ScannerState, ScannerMode], None] = (
@@ -262,15 +281,18 @@ class BlueZBackend:  # pylint: disable=too-many-instance-attributes
 
     async def start(self, mode: ScannerMode) -> None:
         await self.set_scanner_mode(mode)
-        self._watchdog = asyncio.get_running_loop().create_task(
-            self._watch_scanner()
-        )
+        loop = asyncio.get_running_loop()
+        self._watchdog = loop.create_task(self._watch_scanner())
+        self._bus_watchdog = loop.create_task(self._watch_bus())
 
     async def close(self) -> None:
-        if self._watchdog is not None:
-            self._watchdog.cancel()
+        for task in (self._watchdog, self._bus_watchdog):
+            if task is not None:
+                task.cancel()
         for address in list(self._devices):
             await self.disconnect(address)
+        if self._releasing:
+            await asyncio.gather(*self._releasing, return_exceptions=True)
         async with self._scan_lock:
             await self._stop_scanner()
         if self._mgmt is not None:
@@ -365,17 +387,59 @@ class BlueZBackend:  # pylint: disable=too-many-instance-attributes
     async def _watch_scanner(self) -> None:
         while True:
             await asyncio.sleep(SCANNER_RETRY)
-            async with self._scan_lock:
-                silent = time.monotonic() - self._last_advertisement
-                if self._scanner is None:
-                    await self._apply_mode()
-                elif silent > SCANNER_SILENCE:
-                    _LOGGER.warning(
-                        "No advertisement for %.0f s; restarting the scanner",
-                        silent,
-                    )
-                    await self._stop_scanner()
-                    await self._apply_mode()
+            # An unexpected error (a D-Bus error is neither BleakError nor
+            # OSError) must not end the watchdog, or the scanner stays off.
+            try:
+                await self._check_scanner()
+            except Exception:  # pylint: disable=broad-exception-caught
+                _LOGGER.exception("Scanner watchdog")
+                self._on_scanner_state(ScannerState.FAILED, self._wanted_mode)
+
+    async def _check_scanner(self) -> None:
+        async with self._scan_lock:
+            silent = time.monotonic() - self._last_advertisement
+            if self._scanner is None:
+                await self._apply_mode()
+            elif silent > SCANNER_SILENCE:
+                _LOGGER.warning(
+                    "No advertisement for %.0f s; restarting the scanner",
+                    silent,
+                )
+                await self._stop_scanner()
+                await self._apply_mode()
+
+    # D-Bus health
+
+    async def probe_bus(self) -> bool:
+        """Opens and closes a fresh system bus connection; True if it
+        worked."""
+
+        bus = self._bus_factory()
+        try:
+            async with asyncio.timeout(BUS_PROBE_TIMEOUT):
+                await bus.connect()
+            return True
+        except Exception as err:  # pylint: disable=broad-exception-caught
+            _LOGGER.warning("D-Bus refuses a new connection: %r", err)
+            return False
+        finally:
+            # dbus-fast needs disconnect even after a failed connect.
+            try:
+                bus.disconnect()
+            except Exception:  # pylint: disable=broad-exception-caught
+                pass
+
+    async def _watch_bus(self) -> None:
+        failures = 0
+        while True:
+            await asyncio.sleep(BUS_PROBE_INTERVAL)
+            failures = 0 if await self.probe_bus() else failures + 1
+            if failures >= BUS_PROBE_FAILURES:
+                self._on_fatal(
+                    f"D-Bus refused {failures} probes in a row"
+                    f" ({len(self._devices)} devices connected)"
+                )
+                return
 
     # Connections
 
@@ -428,7 +492,22 @@ class BlueZBackend:  # pylint: disable=too-many-instance-attributes
         if device is None or device.client is not client or device.closing:
             return
         del self._devices[address]
+        device.closing = True
         self._on_disconnected(address, CONN_TERMINATE_PEER_USER)
+        # bleak keeps the connection's D-Bus link open after a peer
+        # disconnect until disconnect() runs; this callback is synchronous.
+        task = asyncio.get_running_loop().create_task(
+            self._release(device.client)
+        )
+        self._releasing.add(task)
+        task.add_done_callback(self._releasing.discard)
+
+    async def _release(self, client: Any) -> None:
+        try:
+            async with asyncio.timeout(10):
+                await client.disconnect()
+        except Exception as err:  # pylint: disable=broad-exception-caught
+            _LOGGER.debug("Releasing a lost client: %r", err)
 
     def _device(self, address: int) -> Device:
         device = self._devices.get(address)

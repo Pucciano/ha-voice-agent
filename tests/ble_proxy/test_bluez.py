@@ -1,5 +1,7 @@
 """BlueZ backend on a stand-in for bleak's client: handles, properties,
-the CCCD rule and the error codes."""
+the CCCD rule, the error codes and the D-Bus housekeeping."""
+
+import asyncio
 
 import pytest
 from bleak.exc import (
@@ -18,6 +20,8 @@ from app.backend import (
     GATT_WRITE_NOT_PERMIT,
     BleError,
 )
+from app import bluez
+from app.backend import ScannerMode, ScannerState
 from app.bluez import BlueZBackend, gatt_call, property_bits
 
 
@@ -229,6 +233,90 @@ def test_peripheral_loss_is_reported_once_and_own_disconnect_not_at_all() -> (
         await backend.disconnect(MOUNT)
         second.disconnected_callback(second)
         assert events.count(("lost", MOUNT, CONN_TERMINATE_PEER_USER)) == 1
+        # Each client is closed exactly once: the lost one by the backend
+        # (bleak keeps its D-Bus link otherwise), the other by the request.
+        await asyncio.sleep(0)
+        assert first.calls.count(("disconnect",)) == 1
+        assert second.calls.count(("disconnect",)) == 1
+
+    run(body)
+
+
+def test_many_peer_losses_leave_no_client_open() -> None:
+    async def body() -> None:
+        backend = make_backend([])
+        for _ in range(300):
+            await backend.connect(MOUNT, 1)
+            client = FakeClient.instances[-1]
+            client.disconnected_callback(client)
+        await backend.close()
+        assert len(FakeClient.instances) == 300
+        assert all(c.calls == [("disconnect",)] for c in FakeClient.instances)
+
+    run(body)
+
+
+class FakeBus:
+    """dbus_fast.aio.MessageBus as far as the probe uses it."""
+
+    refuse = False
+    open = 0
+
+    async def connect(self) -> "FakeBus":
+        FakeBus.open += 1
+        if FakeBus.refuse:
+            raise RuntimeError("maximum number of active connections")
+        return self
+
+    def disconnect(self) -> None:
+        FakeBus.open -= 1
+
+
+def test_bus_probe_reports_refusal_and_closes_its_connection() -> None:
+    async def body() -> None:
+        backend = BlueZBackend("hci0", print, bus_factory=FakeBus)
+        FakeBus.refuse, FakeBus.open = False, 0
+        assert await backend.probe_bus()
+        FakeBus.refuse = True
+        assert not await backend.probe_bus()
+        assert FakeBus.open == 0
+
+    run(body)
+
+
+def test_refusing_bus_ends_the_proxy_after_three_probes(monkeypatch) -> None:
+    monkeypatch.setattr(bluez, "BUS_PROBE_INTERVAL", 0)
+
+    async def body() -> None:
+        reasons: list[str] = []
+        backend = BlueZBackend("hci0", reasons.append, bus_factory=FakeBus)
+        FakeBus.refuse, FakeBus.open = True, 0
+        await asyncio.wait_for(backend._watch_bus(), 1)
+        assert len(reasons) == 1 and "3 probes" in reasons[0]
+
+    run(body)
+
+
+def test_scanner_watchdog_survives_unexpected_errors(monkeypatch) -> None:
+    monkeypatch.setattr(bluez, "SCANNER_RETRY", 0)
+
+    async def body() -> None:
+        events: list = []
+        backend = make_backend(events)
+        calls = 0
+
+        async def apply_mode() -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("D-Bus error, not a BleakError")
+
+        backend._apply_mode = apply_mode  # type: ignore[method-assign]
+        watchdog = asyncio.create_task(backend._watch_scanner())
+        while calls < 3:
+            await asyncio.sleep(0)
+        watchdog.cancel()
+        assert (ScannerState.FAILED, ScannerMode.ACTIVE) in events
 
     run(body)
 
