@@ -26,9 +26,16 @@ condition does not hold at that moment (warm outside, nobody at home),
 nothing is said for this opening, even if it gets colder later. Closing and
 opening the window starts a new delay.
 
-- **Outdoor temperature:** the `temperature` attribute of `weather.dwd`
-  (measured DWD values), with `weather.forecast_zuhause` (met.no) as fallback.
-  If neither is a number, or the room sensor is unknown, nothing is said.
+- **Outdoor temperature:** the template helper `sensor.outdoor_temperature`
+  ("Außentemperatur", `config/homeassistant/helpers/outdoor_temperature.jinja`).
+  It uses the balcony sensor `sensor.balcony_climate_temperature` while that
+  has a number and reported within the last two hours, then the
+  `temperature` attribute of `weather.dwd` (measured DWD values), then
+  `weather.forecast_zuhause` (met.no). `sensor.outdoor_temperature_source`
+  ("Außentemperatur Quelle") shows which one is in use: Balkon, DWD, met.no
+  or keine. If the helper itself has no number, the announcement reads DWD
+  and met.no directly. If none is a number, or the room sensor is unknown,
+  nothing is said.
 - **Satellites:** every ESPHome media player whose entity id ends in
   `_aivi_satellit_audioausgang` and that has a state. A new satellite with
   that naming takes part without a change. Through the jack, "AIVI

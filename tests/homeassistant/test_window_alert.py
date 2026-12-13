@@ -140,6 +140,15 @@ def test_missing_room_temperature_says_nothing(value):
     assert not announce(Home(**{"sensor.living_room_climate_temperature": value}))[1]
 
 
+def test_outdoor_helper_comes_first_and_dwd_backs_it_up():
+    home = Home(**{"sensor.outdoor_temperature": "9.5"})
+    scope, met = announce(home)
+    assert met and scope["outdoor"] == 9.5
+    home.values["sensor.outdoor_temperature"] = "unavailable"
+    scope, met = announce(home)
+    assert met and scope["outdoor"] == 16.0
+
+
 def test_met_no_is_the_fallback_and_both_missing_say_nothing():
     home = Home()
     home.attributes[("weather.dwd", "temperature")] = None

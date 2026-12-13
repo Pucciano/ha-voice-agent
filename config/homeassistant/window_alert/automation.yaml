@@ -18,8 +18,10 @@
 #
 # The trigger fires once when the window has stayed open for the delay; if
 # the condition does not hold at that moment, nothing is said for this
-# opening. The outdoor temperature is the measured value of DWD, with met.no
-# as fallback. Missing or non-numeric values say nothing.
+# opening. The outdoor temperature is sensor.outdoor_temperature (balcony
+# sensor, then DWD, then met.no; config/homeassistant/helpers/
+# outdoor_temperature.jinja); should that helper itself have no number, DWD
+# and met.no are read directly. Missing or non-numeric values say nothing.
 #
 # The announcement plays on the media player "Audioausgang" of every
 # available satellite, found by its entity id, so new satellites need no
@@ -96,8 +98,9 @@
       {{ ns.room }}
     indoor: "{{ states(room.temperature) if room.temperature is defined else 'unknown' }}"
     outdoor: >-
+      {%- set o = states('sensor.outdoor_temperature') -%}
       {%- set dwd = state_attr('weather.dwd', 'temperature') -%}
-      {{ dwd if is_number(dwd) else state_attr('weather.forecast_zuhause', 'temperature') }}
+      {{ o if is_number(o) else dwd if is_number(dwd) else state_attr('weather.forecast_zuhause', 'temperature') }}
     delta: "{{ states('input_number.window_alert_delta') | float(2) }}"
     minutes: "{{ states('input_number.window_alert_delay') | int(5) }}"
     players: >-
