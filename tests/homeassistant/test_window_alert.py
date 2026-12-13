@@ -46,7 +46,7 @@ class Home:
             "zone.home": "2",
             "input_number.window_alert_delta": "2.0",
             "input_number.window_alert_delay": "5.0",
-            "sensor.living_room_climate_temperatur": "20.0",
+            "sensor.living_room_climate_temperature": "20.0",
             SATELLITE: "idle",
             **overrides,
         }
@@ -127,7 +127,7 @@ def test_colder_outside_announces_window_and_temperatures():
 
 @pytest.mark.parametrize("indoor, met", [("18.0", True), ("17.9", False), ("12.0", False)])
 def test_delta_is_inclusive(indoor, met):
-    assert announce(Home(**{"sensor.living_room_climate_temperatur": indoor}))[1] is met
+    assert announce(Home(**{"sensor.living_room_climate_temperature": indoor}))[1] is met
 
 
 def test_delta_helper_is_used():
@@ -137,7 +137,7 @@ def test_delta_helper_is_used():
 
 @pytest.mark.parametrize("value", ["unknown", "unavailable", "nan"])
 def test_missing_room_temperature_says_nothing(value):
-    assert not announce(Home(**{"sensor.living_room_climate_temperatur": value}))[1]
+    assert not announce(Home(**{"sensor.living_room_climate_temperature": value}))[1]
 
 
 def test_met_no_is_the_fallback_and_both_missing_say_nothing():
@@ -189,7 +189,7 @@ def test_leaving_lists_open_contacts_for_the_last_person():
 
 
 def test_leaving_ignores_the_temperature_and_closed_windows():
-    home = Home(**{LEFT: "on", "sensor.living_room_climate_temperatur": "10.0"})
+    home = Home(**{LEFT: "on", "sensor.living_room_climate_temperature": "10.0"})
     assert leave(home)[1]
     assert not leave(Home())[1]
 

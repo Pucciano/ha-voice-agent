@@ -76,10 +76,10 @@ checks that both agree.
 
 | Area | Contacts | Temperature | Thermostat |
 |---|---|---|---|
-| living_room | window left, center, right, balcony door | `sensor.living_room_climate_temperatur` | – |
-| child_room | window left, right | `sensor.kinderzimmer_child_room_climate_temperatur` | – |
+| living_room | window left, center, right, balcony door | `sensor.living_room_climate_temperature` | – |
+| child_room | window left, right | `sensor.child_room_climate_temperature` | – |
 | bed_room | window left, right | `sensor.bed_room_climate_temperature` | – |
-| office | window | `sensor.timmerflotte_temp_hmd_sensor_temperatur` | – |
+| office | window | `sensor.office_climate_temperature` | – |
 | bathroom | window | `sensor.bathroom_climate_temperature` | `climate.bathroom_thermostat` (Sonoff TRVZB via Zigbee2MQTT) |
 
 To add a contact, add it to the trigger and to its room. To add a

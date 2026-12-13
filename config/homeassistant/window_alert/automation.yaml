@@ -54,7 +54,7 @@
     rooms: &rooms
       living_room:
         where: Im Wohnzimmer
-        temperature: sensor.living_room_climate_temperatur
+        temperature: sensor.living_room_climate_temperature
         contacts:
           binary_sensor.living_room_window_left_contact: das linke Fenster
           binary_sensor.living_room_window_center_contact: das mittlere Fenster
@@ -62,7 +62,7 @@
           binary_sensor.living_room_balcony_door_contact: die Balkontür
       child_room:
         where: Im Kinderzimmer
-        temperature: sensor.kinderzimmer_child_room_climate_temperatur
+        temperature: sensor.child_room_climate_temperature
         contacts:
           binary_sensor.child_room_window_left_contact: das linke Fenster
           binary_sensor.child_room_window_right_contact: das rechte Fenster
@@ -74,7 +74,7 @@
           binary_sensor.bed_room_window_right_contact: das rechte Fenster
       office:
         where: Im Arbeitszimmer
-        temperature: sensor.timmerflotte_temp_hmd_sensor_temperatur
+        temperature: sensor.office_climate_temperature
         contacts:
           binary_sensor.office_window_contact: das Fenster
       bathroom:
