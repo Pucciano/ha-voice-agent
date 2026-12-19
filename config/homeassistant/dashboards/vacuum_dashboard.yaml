@@ -1,0 +1,934 @@
+# Robot vacuum dashboard ("Saugroboter"), a tablet, phone or wall display in
+# portrait or landscape. Storage-mode dashboard `dashboard-vacuum`, built from
+# this file and the shared templates in wall_display_templates.yaml by
+# scripts/wall_display_deploy.py. Setup and prerequisites:
+# docs/vacuum_dashboard.md and docs/wall_display.md.
+#
+# Layout: one panel view with the root card `wd_root`; every section is a
+# nested card. The templates `wd_vacuum_*` below hold the JavaScript of the
+# vacuum sections and use only the shared palette tokens (--wd-*). The device
+# opens the dashboard with kiosk-mode's `?kiosk` query string.
+#
+# Entities (MQTT discovery from the ecovacs-local backend):
+#   vacuum.x1_omni, sensor.x1_omni_status, sensor.x1_omni_battery,
+#   binary_sensor.x1_omni_charging, binary_sensor.x1_omni_connected,
+#   sensor.x1_omni_station, sensor.x1_omni_error, select.x1_omni_water_level,
+#   sensor.x1_omni_last_clean_area, sensor.x1_omni_last_clean_duration,
+#   sensor.x1_omni_last_clean_mop, sensor.x1_omni_last_clean_vacuum_only,
+#   binary_sensor.x1_omni_mop_attached,
+#   image.x1_omni_map, sensor.x1_omni_rooms, sensor.x1_omni_map_geometry,
+#   sensor.x1_omni_map_edit (the last four through custom:x1-map-card).
+
+title: Saugroboter
+
+button_card_templates:
+  # Room settings for the shared templates (no climate section here, so the
+  # area is only a placeholder).
+  wd_room:
+    variables:
+      home_area: living_room
+
+  # ---------------------------------------------------------------- helpers --
+  # Shared reading helpers: a sensor value or a fallback text.
+  wd_vacuum_helpers:
+    variables:
+      # Text of an entity state, "–" when it is missing or not readable.
+      read_text: |
+        [[[
+          return (id, fallback = '–') => {
+            const s = states[id]?.state;
+            return (s === undefined || s === 'unavailable' || s === 'unknown' || s === '') ? fallback : s;
+          };
+        ]]]
+      # Number with a German decimal comma, "–" when it is not a number.
+      read_number: |
+        [[[
+          return (id, unit = '', digits = 0) => {
+            const n = parseFloat(states[id]?.state);
+            if (isNaN(n)) return '–';
+            return `${n.toFixed(digits).replace('.', ',')}${unit}`;
+          };
+        ]]]
+      # Timestamp sensor as a short German day: "heute 09:41", "gestern 18:05",
+      # "Mo. 14:20" within the last week, "12.11.2026" before; "–" when unknown.
+      read_ago: |
+        [[[
+          return (id) => {
+            const s = states[id]?.state;
+            const t = new Date(s);
+            if (!s || isNaN(t.getTime())) return '–';
+            const day = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+            const days = Math.round((day(new Date()) - day(t)) / 86400000);
+            const hm = t.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+            if (days <= 0) return `heute ${hm}`;
+            if (days === 1) return `gestern ${hm}`;
+            if (days < 7) return `${t.toLocaleDateString('de-DE', { weekday: 'short' })} ${hm}`;
+            return t.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+          };
+        ]]]
+      # The vacuum state, or 'offline' when the entity is missing or not reachable.
+      vacuum_mode: |
+        [[[
+          const s = states['vacuum.x1_omni']?.state;
+          return (s === undefined || s === 'unavailable' || s === 'unknown') ? 'offline' : s;
+        ]]]
+
+  # ----------------------------------------------------------------- status --
+  # Big status card: state text, battery with charging indicator and the
+  # connection pill. The card's entity is the vacuum.
+  wd_vacuum_status:
+    template:
+      - wd_base
+      - wd_vacuum_helpers
+    entity: vacuum.x1_omni
+    triggers_update:
+      - vacuum.x1_omni
+      - sensor.x1_omni_status
+      - sensor.x1_omni_battery
+      - binary_sensor.x1_omni_charging
+      - binary_sensor.x1_omni_connected
+    variables:
+      is_connected: "[[[ return states['binary_sensor.x1_omni_connected']?.state === 'on'; ]]]"
+      is_charging: "[[[ return states['binary_sensor.x1_omni_charging']?.state === 'on'; ]]]"
+      has_error: "[[[ return variables.vacuum_mode === 'error'; ]]]"
+    styles:
+      card:
+        - padding: 18px 18px 16px
+        - box-sizing: border-box
+        - border-radius: 22px
+        - background: var(--wd-card)
+        - border: 1px solid var(--wd-line)
+        - box-shadow: var(--wd-shadow)
+      grid:
+        - grid-template-areas: '"icon state conn" "icon sub sub" "bat bat bat"'
+        - grid-template-columns: 56px minmax(0, 1fr) auto
+        - grid-template-rows: auto auto auto
+        - column-gap: 14px
+        - row-gap: 4px
+        - align-items: center
+      custom_fields:
+        icon:
+          - width: 56px
+          - height: 56px
+          - border-radius: 28px
+          - display: flex
+          - align-items: center
+          - justify-content: center
+          - background: "[[[ return variables.has_error ? 'var(--wd-warn-bg)' : 'var(--wd-accent-bg)'; ]]]"
+          - color: "[[[ return variables.has_error ? 'var(--wd-warn-ink)' : '#A86F43'; ]]]"
+        state:
+          - justify-self: start
+          - font-family: var(--wd-display)
+          - font-size: 30px
+          - line-height: 34px
+          - font-weight: 500
+          - color: var(--wd-ink)
+        sub:
+          - justify-self: start
+          - font-size: 13px
+          - color: var(--wd-muted)
+        conn:
+          - justify-self: end
+          - align-self: start
+        bat:
+          - justify-self: stretch
+          - margin-top: 10px
+    custom_fields:
+      icon: |
+        [[[
+          const icon = {
+            cleaning: 'mdi:robot-vacuum', paused: 'mdi:pause-circle-outline',
+            returning: 'mdi:home-import-outline', docked: 'mdi:home-lightning-bolt-outline',
+            idle: 'mdi:robot-vacuum', error: 'mdi:alert-circle-outline', offline: 'mdi:robot-vacuum-off',
+          }[variables.vacuum_mode] || 'mdi:robot-vacuum';
+          return `<ha-icon icon="${icon}" style="--mdc-icon-size:28px;display:flex"></ha-icon>`;
+        ]]]
+      state: |
+        [[[
+          if (variables.vacuum_mode === 'offline') return 'Nicht erreichbar';
+          return variables.read_text('sensor.x1_omni_status', 'Unbekannt');
+        ]]]
+      sub: |
+        [[[
+          if (variables.vacuum_mode === 'offline') return 'Saugroboter';
+          return variables.is_charging ? 'Saugroboter · lädt' : 'Saugroboter';
+        ]]]
+      conn:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_connection
+      bat:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_battery
+
+  # "Verbunden" / "Getrennt" pill; the entity is the connectivity sensor.
+  wd_vacuum_connection:
+    template:
+      - wd_pill
+      - wd_vacuum_helpers
+    entity: binary_sensor.x1_omni_connected
+    name: |
+      [[[
+        const s = entity?.state;
+        if (s === 'on') return 'Verbunden';
+        return s === 'off' ? 'Getrennt' : 'Nicht erreichbar';
+      ]]]
+    styles:
+      card:
+        - background: |
+            [[[
+              const s = entity?.state;
+              if (s === 'on') return 'var(--wd-ok-bg)';
+              return s === 'off' ? 'var(--wd-warn-bg)' : 'var(--wd-tile-off)';
+            ]]]
+      name:
+        - color: |
+            [[[
+              const s = entity?.state;
+              if (s === 'on') return 'var(--wd-ok-ink)';
+              return s === 'off' ? 'var(--wd-warn-ink)' : 'var(--wd-muted)';
+            ]]]
+
+  # Battery bar with percentage and a charging icon; the entity is the
+  # battery sensor.
+  wd_vacuum_battery:
+    template:
+      - wd_base
+      - wd_vacuum_helpers
+    entity: sensor.x1_omni_battery
+    triggers_update:
+      - binary_sensor.x1_omni_charging
+    variables:
+      level: |
+        [[[
+          const n = parseFloat(entity?.state);
+          return isNaN(n) ? null : Math.max(0, Math.min(100, n));
+        ]]]
+      is_charging: "[[[ return states['binary_sensor.x1_omni_charging']?.state === 'on'; ]]]"
+      bar_color: |
+        [[[
+          if (variables.level === null) return 'var(--wd-track)';
+          if (variables.is_charging) return 'var(--wd-ok-ink)';
+          return variables.level < 20 ? 'var(--wd-warn-ink)' : '#A86F43';
+        ]]]
+    styles:
+      card:
+        - width: 100%
+      grid:
+        - grid-template-areas: '"label value" "bar bar"'
+        - grid-template-columns: minmax(0, 1fr) auto
+        - grid-template-rows: auto 8px
+        - column-gap: 8px
+        - row-gap: 8px
+        - align-items: center
+      custom_fields:
+        label:
+          - justify-self: start
+          - display: flex
+          - align-items: center
+          - gap: 6px
+          - font-size: 13px
+          - font-weight: 700
+          - color: var(--wd-muted)
+        value:
+          - justify-self: end
+          - font-size: 15px
+          - font-weight: 800
+        bar:
+          - justify-self: stretch
+          - height: 8px
+          - border-radius: 4px
+          - background: var(--wd-track)
+          - overflow: hidden
+    custom_fields:
+      label: |
+        [[[
+          const icon = variables.is_charging ? 'mdi:battery-charging' : 'mdi:battery-outline';
+          const text = variables.is_charging ? 'Akku · lädt' : 'Akku';
+          return `<ha-icon icon="${icon}" style="--mdc-icon-size:18px;display:flex"></ha-icon><span>${text}</span>`;
+        ]]]
+      value: "[[[ return variables.level === null ? '–' : `${Math.round(variables.level)} %`; ]]]"
+      bar: |
+        [[[
+          const w = variables.level === null ? 0 : variables.level;
+          return `<div style="width:${w}%;height:100%;border-radius:4px;background:${variables.bar_color}"></div>`;
+        ]]]
+
+  # "Live" pill while the robot is on its way.
+  wd_vacuum_live:
+    template:
+      - wd_pill
+      - wd_vacuum_helpers
+    entity: vacuum.x1_omni
+    name: Live
+    styles:
+      card:
+        - display: "[[[ return ['cleaning', 'returning', 'paused'].includes(variables.vacuum_mode) ? 'block' : 'none'; ]]]"
+      name:
+        - color: var(--wd-ink)
+
+  # ------------------------------------------------------------------ rooms --
+  # One room chip. variables.index is the slot; the room is the index-th of
+  # the rooms of sensor.x1_omni_rooms, sorted by name. An empty slot is
+  # hidden. A tap asks first, then publishes the room id to the backend.
+  wd_vacuum_room:
+    template:
+      - wd_alarm_chip
+      - wd_vacuum_helpers
+    entity: sensor.x1_omni_rooms
+    triggers_update:
+      - vacuum.x1_omni
+    variables:
+      room: |
+        [[[
+          const rooms = entity?.attributes?.rooms;
+          if (!Array.isArray(rooms)) return null;
+          return [...rooms].sort((a, b) => String(a.name).localeCompare(String(b.name), 'de'))[variables.index] || null;
+        ]]]
+      is_on: false
+      dim: |
+        [[[
+          return ['offline', 'cleaning', 'returning'].includes(variables.vacuum_mode);
+        ]]]
+    name: "[[[ return variables.room ? variables.room.name : ''; ]]]"
+    tap_action: |
+      [[[
+        if (!variables.room || variables.dim) return { action: 'none' };
+        return {
+          action: 'perform-action', perform_action: 'mqtt.publish',
+          data: {
+            topic: 'ecovacs-local/x1-omni/command/clean_segments',
+            payload: JSON.stringify([String(variables.room.id)]),
+            retain: false, qos: 1,
+          },
+          confirmation: { text: `${variables.room.name} jetzt reinigen?` },
+        };
+      ]]]
+    styles:
+      card:
+        - display: "[[[ return variables.room ? 'block' : 'none'; ]]]"
+        - cursor: "[[[ return variables.dim ? 'default' : 'pointer'; ]]]"
+        - margin-bottom: 8px
+      name:
+        - overflow: hidden
+        - text-overflow: ellipsis
+        - padding: 0 10px
+
+  # Twelve room slots in two columns.
+  wd_vacuum_rooms:
+    template: wd_base
+    styles:
+      grid:
+        - grid-template-columns: repeat(2, minmax(0, 1fr))
+        - grid-template-areas: '"r0 r1" "r2 r3" "r4 r5" "r6 r7" "r8 r9" "r10 r11"'
+        - column-gap: 8px
+        - row-gap: 0
+        - margin-bottom: -8px
+      custom_fields:
+        r0:
+          - justify-self: stretch
+        r1:
+          - justify-self: stretch
+        r2:
+          - justify-self: stretch
+        r3:
+          - justify-self: stretch
+        r4:
+          - justify-self: stretch
+        r5:
+          - justify-self: stretch
+        r6:
+          - justify-self: stretch
+        r7:
+          - justify-self: stretch
+        r8:
+          - justify-self: stretch
+        r9:
+          - justify-self: stretch
+        r10:
+          - justify-self: stretch
+        r11:
+          - justify-self: stretch
+    custom_fields:
+      r0:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_room
+          variables:
+            index: 0
+      r1:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_room
+          variables:
+            index: 1
+      r2:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_room
+          variables:
+            index: 2
+      r3:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_room
+          variables:
+            index: 3
+      r4:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_room
+          variables:
+            index: 4
+      r5:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_room
+          variables:
+            index: 5
+      r6:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_room
+          variables:
+            index: 6
+      r7:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_room
+          variables:
+            index: 7
+      r8:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_room
+          variables:
+            index: 8
+      r9:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_room
+          variables:
+            index: 9
+      r10:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_room
+          variables:
+            index: 10
+      r11:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_room
+          variables:
+            index: 11
+
+  # ---------------------------------------------------------------- control --
+  # One control tile. The card's entity is the vacuum; variables:
+  #   action  start | pause | stop | home
+  # The tile is enabled from the vacuum state, so a tap that cannot work is
+  # not offered. Stop and return to the station ask for confirmation.
+  wd_vacuum_action:
+    template:
+      - wd_base
+      - wd_vacuum_helpers
+    entity: vacuum.x1_omni
+    show_name: true
+    show_icon: true
+    variables:
+      allowed: |
+        [[[
+          const m = variables.vacuum_mode;
+          return {
+            start: ['docked', 'idle', 'paused', 'returning', 'error'],
+            pause: ['cleaning'],
+            stop: ['cleaning', 'paused', 'returning'],
+            home: ['cleaning', 'paused', 'idle', 'error'],
+          }[variables.action].includes(m);
+        ]]]
+      service: |
+        [[[
+          return {
+            start: 'vacuum.start', pause: 'vacuum.pause',
+            stop: 'vacuum.stop', home: 'vacuum.return_to_base',
+          }[variables.action];
+        ]]]
+    name: |
+      [[[
+        if (variables.action === 'start') return variables.vacuum_mode === 'paused' ? 'Fortsetzen' : 'Start';
+        return { pause: 'Pause', stop: 'Stopp', home: 'Zur Station' }[variables.action];
+      ]]]
+    icon: |
+      [[[
+        if (variables.action === 'start') return variables.vacuum_mode === 'paused' ? 'mdi:play-pause' : 'mdi:play';
+        return { pause: 'mdi:pause', stop: 'mdi:stop', home: 'mdi:home-import-outline' }[variables.action];
+      ]]]
+    tap_action: |
+      [[[
+        if (!variables.allowed) return { action: 'none' };
+        const cfg = {
+          action: 'perform-action', perform_action: variables.service,
+          target: { entity_id: 'vacuum.x1_omni' },
+        };
+        if (variables.action === 'stop') cfg.confirmation = { text: 'Reinigung stoppen?' };
+        if (variables.action === 'home') cfg.confirmation = { text: 'Saugroboter zur Station schicken?' };
+        return cfg;
+      ]]]
+    styles:
+      card:
+        - height: 72px
+        - padding: 0 14px
+        - box-sizing: border-box
+        - border-radius: 18px
+        - cursor: "[[[ return variables.allowed ? 'pointer' : 'default'; ]]]"
+        - opacity: "[[[ return variables.allowed ? 1 : 0.45; ]]]"
+        - background: |
+            [[[
+              return variables.allowed && variables.action === 'start' ? 'var(--wd-tile-on)' : 'var(--wd-tile-off)';
+            ]]]
+        - border: "[[[ return variables.allowed && variables.action === 'start' ? '1px solid transparent' : '1px solid var(--wd-line)'; ]]]"
+        - box-shadow: "[[[ return variables.allowed && variables.action === 'start' ? 'var(--wd-tile-on-shadow)' : 'none'; ]]]"
+        - color: "[[[ return variables.allowed && variables.action === 'start' ? '#2B2420' : 'var(--wd-ink)'; ]]]"
+      grid:
+        - grid-template-areas: '"i n"'
+        - grid-template-columns: 36px minmax(0, 1fr)
+        - grid-template-rows: 36px
+        - column-gap: 10px
+        - align-content: center
+      img_cell:
+        - width: 36px
+        - height: 36px
+        - border-radius: 18px
+        - background: "[[[ return variables.allowed && variables.action === 'start' ? '#A86F43' : 'var(--wd-surface2)'; ]]]"
+      icon:
+        - width: 20px
+        - color: "[[[ return variables.allowed && variables.action === 'start' ? '#FFFFFF' : 'var(--wd-ink)'; ]]]"
+      name:
+        - justify-self: start
+        - font-size: 15px
+        - font-weight: 700
+        - white-space: nowrap
+
+  # Four tiles in two rows.
+  wd_vacuum_controls:
+    template: wd_base
+    styles:
+      grid:
+        - grid-template-areas: '"a b" "c d"'
+        - grid-template-columns: repeat(2, minmax(0, 1fr))
+        - column-gap: 10px
+        - row-gap: 10px
+      custom_fields:
+        a:
+          - justify-self: stretch
+        b:
+          - justify-self: stretch
+        c:
+          - justify-self: stretch
+        d:
+          - justify-self: stretch
+    custom_fields:
+      a:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_action
+          variables:
+            action: start
+      b:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_action
+          variables:
+            action: pause
+      c:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_action
+          variables:
+            action: stop
+      d:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_action
+          variables:
+            action: home
+
+  # ------------------------------------------------------------- fan speed --
+  # A chip that sets the fan speed to variables.value. The numbers are the
+  # raw values of the backend; their names are not verified, so only numbers
+  # are shown. The card's entity is the vacuum.
+  wd_vacuum_speed:
+    template:
+      - wd_alarm_chip
+      - wd_vacuum_helpers
+    entity: vacuum.x1_omni
+    name: "[[[ return `Stufe ${variables.value}`; ]]]"
+    variables:
+      is_on: "[[[ return String(entity?.attributes?.fan_speed) === String(variables.value); ]]]"
+      dim: "[[[ return variables.vacuum_mode === 'offline'; ]]]"
+    tap_action: |
+      [[[
+        if (variables.vacuum_mode === 'offline') return { action: 'none' };
+        return {
+          action: 'perform-action', perform_action: 'vacuum.set_fan_speed',
+          target: { entity_id: 'vacuum.x1_omni' },
+          data: { fan_speed: String(variables.value) },
+        };
+      ]]]
+
+  wd_vacuum_speeds:
+    template: wd_base
+    styles:
+      grid:
+        - grid-template-areas: '"c0 c1 c2 c3"'
+        - grid-template-columns: repeat(4, minmax(0, 1fr))
+        - grid-template-rows: 36px
+        - column-gap: 6px
+      custom_fields:
+        c0:
+          - justify-self: stretch
+        c1:
+          - justify-self: stretch
+        c2:
+          - justify-self: stretch
+        c3:
+          - justify-self: stretch
+    custom_fields:
+      c0:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_speed
+          variables:
+            value: 0
+      c1:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_speed
+          variables:
+            value: 1
+      c2:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_speed
+          variables:
+            value: 2
+      c3:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_speed
+          variables:
+            value: 1000
+
+  # Water level chip: select.x1_omni_water_level (Niedrig/Mittel/Hoch).
+  wd_vacuum_water:
+    template:
+      - wd_alarm_chip
+      - wd_vacuum_helpers
+    entity: select.x1_omni_water_level
+    name: "[[[ return variables.value; ]]]"
+    variables:
+      is_on: "[[[ return entity?.state === variables.value; ]]]"
+      dim: "[[[ return variables.vacuum_mode === 'offline' || !entity || entity.state === 'unavailable'; ]]]"
+    tap_action: |
+      [[[
+        if (variables.vacuum_mode === 'offline' || !entity || entity.state === 'unavailable') return { action: 'none' };
+        return {
+          action: 'perform-action', perform_action: 'select.select_option',
+          target: { entity_id: 'select.x1_omni_water_level' },
+          data: { option: variables.value },
+        };
+      ]]]
+
+  wd_vacuum_waters:
+    template: wd_base
+    styles:
+      grid:
+        - grid-template-areas: '"c0 c1 c2"'
+        - grid-template-columns: repeat(3, minmax(0, 1fr))
+        - grid-template-rows: 36px
+        - column-gap: 6px
+      custom_fields:
+        c0:
+          - justify-self: stretch
+        c1:
+          - justify-self: stretch
+        c2:
+          - justify-self: stretch
+    custom_fields:
+      c0:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_water
+          variables:
+            value: Niedrig
+      c1:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_water
+          variables:
+            value: Mittel
+      c2:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_water
+          variables:
+            value: Hoch
+
+  # ------------------------------------------------------- facts / sections --
+  # A card with label/value rows. variables.rows is a list of
+  # { label, entity, unit, digits, text, ago, states } read from the states;
+  # `text` reads the state as text instead of a number, `ago` a timestamp as a
+  # day, `states` maps raw states to labels (e.g. on/off of a binary sensor).
+  wd_vacuum_facts:
+    template:
+      - wd_base
+      - wd_vacuum_helpers
+    triggers_update:
+      - sensor.x1_omni_station
+      - select.x1_omni_water_level
+      - sensor.x1_omni_last_clean_area
+      - sensor.x1_omni_last_clean_duration
+      - sensor.x1_omni_last_clean_mop
+      - sensor.x1_omni_last_clean_vacuum_only
+      - binary_sensor.x1_omni_mop_attached
+    styles:
+      card:
+        - padding: 6px 16px
+        - box-sizing: border-box
+        - border-radius: 18px
+        - background: var(--wd-card)
+        - border: 1px solid var(--wd-line)
+      grid:
+        - grid-template-areas: '"rows"'
+        - grid-template-columns: minmax(0, 1fr)
+      custom_fields:
+        rows:
+          - justify-self: stretch
+    custom_fields:
+      rows: |
+        [[[
+          const rows = variables.rows.map((r, i) => {
+            const value = r.states ? (r.states[variables.read_text(r.entity)] ?? '–')
+              : r.ago ? variables.read_ago(r.entity)
+              : r.text ? variables.read_text(r.entity)
+              : variables.read_number(r.entity, r.unit || '', r.digits || 0);
+            const border = i ? 'border-top:1px solid var(--wd-line);' : '';
+            return `<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:46px;${border}">
+              <span style="font-size:14px;color:var(--wd-muted);font-weight:600">${r.label}</span>
+              <span style="font-size:16px;font-weight:800;text-align:right">${value}</span></div>`;
+          });
+          return rows.join('');
+        ]]]
+
+  # Error card; shown by the conditional card only while the error code is
+  # not 0. The card's entity is the error sensor.
+  wd_vacuum_error:
+    template:
+      - wd_base
+      - wd_vacuum_helpers
+    entity: sensor.x1_omni_error
+    triggers_update:
+      - sensor.x1_omni_status
+    show_name: true
+    show_icon: true
+    icon: mdi:alert-circle-outline
+    name: |
+      [[[
+        const code = variables.read_text('sensor.x1_omni_error');
+        return `Fehlercode ${code}`;
+      ]]]
+    tap_action:
+      action: more-info
+    styles:
+      card:
+        - height: 64px
+        - padding: 0 14px
+        - box-sizing: border-box
+        - border-radius: 18px
+        - cursor: pointer
+        - background: var(--wd-warn-bg)
+        - border: 1px solid var(--wd-line)
+        - color: var(--wd-warn-ink)
+      grid:
+        - grid-template-areas: '"i n"'
+        - grid-template-columns: 28px minmax(0, 1fr)
+        - column-gap: 12px
+        - align-content: center
+      icon:
+        - width: 24px
+        - color: var(--wd-warn-ink)
+      name:
+        - justify-self: start
+        - font-size: 15px
+        - font-weight: 800
+        - color: var(--wd-warn-ink)
+
+views:
+  - title: Saugroboter
+    path: home
+    icon: mdi:robot-vacuum
+    type: panel
+    theme: scandi_beige
+    cards:
+      - type: custom:button-card
+        template: wd_root
+        custom_fields:
+          main:
+            card:
+              type: vertical-stack
+              cards:
+                - type: custom:button-card
+                  template: wd_header
+                - type: custom:button-card
+                  template: wd_section
+                  variables:
+                    icon: mdi:robot-vacuum
+                    title: Saugroboter
+                  custom_fields:
+                    body:
+                      card:
+                        type: custom:button-card
+                        template: wd_vacuum_status
+                - type: custom:button-card
+                  template: wd_section
+                  variables:
+                    icon: mdi:map-outline
+                    title: Karte
+                  custom_fields:
+                    aside:
+                      card:
+                        type: custom:button-card
+                        template: wd_vacuum_live
+                    # Map, editor and 3D view: the x1-map-card resource
+                    # (docs/vacuum_dashboard.md).
+                    body:
+                      card:
+                        type: custom:x1-map-card
+                        title: false
+                # Only while the robot reports rooms.
+                - type: conditional
+                  conditions:
+                    - condition: numeric_state
+                      entity: sensor.x1_omni_rooms
+                      above: 0
+                  card:
+                    type: custom:button-card
+                    template: wd_section
+                    variables:
+                      icon: mdi:floor-plan
+                      title: Räume
+                    custom_fields:
+                      body:
+                        card:
+                          type: custom:button-card
+                          template: wd_vacuum_rooms
+                - type: custom:button-card
+                  template: wd_section
+                  variables:
+                    icon: mdi:gamepad-variant-outline
+                    title: Steuerung
+                  custom_fields:
+                    body:
+                      card:
+                        type: custom:button-card
+                        template: wd_vacuum_controls
+                - type: custom:button-card
+                  template: wd_section
+                  variables:
+                    icon: mdi:fan
+                    title: Saugstufe
+                  custom_fields:
+                    body:
+                      card:
+                        type: custom:button-card
+                        template: wd_vacuum_speeds
+                - type: custom:button-card
+                  template: wd_section
+                  variables:
+                    icon: mdi:water
+                    title: Wassermenge
+                  custom_fields:
+                    body:
+                      card:
+                        type: custom:button-card
+                        template: wd_vacuum_waters
+          side:
+            card:
+              type: vertical-stack
+              cards:
+                # Only while the robot reports an error code.
+                - type: conditional
+                  conditions:
+                    - condition: state
+                      entity: sensor.x1_omni_error
+                      state_not: '0'
+                    - condition: state
+                      entity: sensor.x1_omni_error
+                      state_not: '0.0'
+                    - condition: state
+                      entity: sensor.x1_omni_error
+                      state_not: unavailable
+                    - condition: state
+                      entity: sensor.x1_omni_error
+                      state_not: unknown
+                  card:
+                    type: custom:button-card
+                    template: wd_section
+                    variables:
+                      icon: mdi:alert-outline
+                      title: Fehler
+                    custom_fields:
+                      body:
+                        card:
+                          type: custom:button-card
+                          template: wd_vacuum_error
+                - type: custom:button-card
+                  template: wd_section
+                  variables:
+                    icon: mdi:home-lightning-bolt-outline
+                    title: Station
+                  custom_fields:
+                    body:
+                      card:
+                        type: custom:button-card
+                        template: wd_vacuum_facts
+                        variables:
+                          rows:
+                            - label: Zustand
+                              entity: sensor.x1_omni_station
+                              text: true
+                            - label: Wassermenge
+                              entity: select.x1_omni_water_level
+                              text: true
+                            - label: Wischmopps
+                              entity: binary_sensor.x1_omni_mop_attached
+                              states:
+                                'on': angelegt
+                                'off': abgenommen
+                - type: custom:button-card
+                  template: wd_section
+                  variables:
+                    icon: mdi:history
+                    title: Letzte Reinigung
+                  custom_fields:
+                    body:
+                      card:
+                        type: custom:button-card
+                        template: wd_vacuum_facts
+                        variables:
+                          rows:
+                            - label: Saugen + Wischen
+                              entity: sensor.x1_omni_last_clean_mop
+                              ago: true
+                            - label: Nur Saugen
+                              entity: sensor.x1_omni_last_clean_vacuum_only
+                              ago: true
+                            - label: Fläche
+                              entity: sensor.x1_omni_last_clean_area
+                              unit: ' m²'
+                              digits: 0
+                            - label: Dauer
+                              entity: sensor.x1_omni_last_clean_duration
+                              unit: ' min'
+                              digits: 0

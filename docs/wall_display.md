@@ -1,11 +1,12 @@
 # Wall displays
 
-Two Home Assistant dashboards share one design:
+Three Home Assistant dashboards share one design:
 
 | Dashboard | Device | Room file |
 |---|---|---|
 | "Bedienfeld" (`dashboard-living-room-wall-display`) | Shelly Wall Display X2i in the living room, portrait | `living_room_wall_display.yaml` |
 | "Schlafzimmer" (`dashboard-bedroom-wall-display`) | Tablet or phone in the bedroom, portrait or landscape | `bedroom_wall_display.yaml` |
+| "Saugroboter" (`dashboard-vacuum`) | Tablet or phone, portrait or landscape; see `docs/vacuum_dashboard.md` | `vacuum_dashboard.yaml` |
 
 ## Files
 
