@@ -90,6 +90,13 @@ Uses in the living room:
   nothing for 120 s, and every 60 s a probe opens a fresh D-Bus connection.
   After three refused probes in a row the proxy exits; the container stops
   with it and the restart policy brings back a clean bus.
+- From 0.1.2 the proxy also exits when three scanner restarts in a row
+  bring no advertisement (about 8 minutes of silence). On 2026-12-20 the
+  RTL8761BU controller on the Jetson still answered commands but sent no
+  advertisement reports, while BlueZ kept saying `Discovering: yes`;
+  restarting discovery did not help, a fresh bluetoothd (container restart)
+  did. The mount stayed out of reach, so the TV power scripts timed out and
+  the mount stayed out after the TV went off.
 - The device MAC in Home Assistant is the adapter's address. A dongle that
   moves to another host stays the same Home Assistant device.
 - Not supported: pairing and bonding (the mount uses a PIN over GATT), and
@@ -159,7 +166,7 @@ Build the image on the host and copy the compose file:
 ```bash
 ssh aivi@<jetson-ip> 'rm -rf /tmp/aivi-ble && mkdir /tmp/aivi-ble'
 scp -r services/ble_proxy compose/ble_proxy/docker-compose.yml aivi@<jetson-ip>:/tmp/aivi-ble/
-ssh aivi@<jetson-ip> docker build -t aivi/ble-proxy:0.1.1 /tmp/aivi-ble/ble_proxy
+ssh aivi@<jetson-ip> docker build -t aivi/ble-proxy:0.1.2 /tmp/aivi-ble/ble_proxy
 ```
 
 The first install creates the key. The line below makes a key on the Mac and
@@ -256,4 +263,5 @@ it logs device addresses when it connects.
 | Mount unavailable in Home Assistant | TV plug off | Expected; the TV power scripts switch the plug on first |
 | Bluetooth page: proxy not scanning, 0 devices, while the container runs | Container D-Bus full: `docker exec aivi-ble-proxy-ble-proxy-1 dbus-send --system --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames` says `maximum number of active connections` | `docker restart aivi-ble-proxy-ble-proxy-1`; from 0.1.1 the D-Bus probe does this by itself within about 3 minutes. Repeats point to a new leak: count the proxy's sockets (`ls -l /proc/<pid>/fd \| grep -c socket` in the container, about 10 when idle) |
 | Log `D-Bus refused 3 probes in a row` | As above | The container restarts by itself; look for the leak |
+| Bluetooth page: 0 devices, `hciconfig hci0` event counter does not move, `bluetoothctl show` says `Discovering: yes` | Controller wedged: it answers commands but reports no advertisements | `docker restart aivi-ble-proxy-ble-proxy-1`; from 0.1.2 the proxy exits by itself after about 8 minutes of silence (log `no advertisement for … after 3 scanner restarts`) |
 | Log `adapter hci0 disappeared`, then `Waiting for hci0` | Dongle unplugged or driver gone; the container restarts and waits | Plug in; on the Jetson only with the Jetson off (driver crash), then check `aivi-ble-host status` |
