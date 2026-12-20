@@ -9,8 +9,8 @@ each is a flat sequence of records
 placed back to back with no outer header, ending exactly at EOF. The record
 payloads are encrypted (entropy ~8, every length a multiple of the 16-byte
 AES block size), so this tool reports the layout and integrity structure but
-does not decrypt. The SHA-256 trailer is over the decrypted payload, so it
-does not match the ciphertext and is reported, not checked, here.
+does not decrypt. The 64-byte trailer is sha256(header || ciphertext) — see
+docs/x1_omni_firmware.md — and is reported here, not checked.
 
 Offline only; operates on the files fetched by x1_firmware_fetch.py.
 

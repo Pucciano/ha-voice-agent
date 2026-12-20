@@ -7,7 +7,9 @@
 	ww-setup ww-preview ww-samples ww-record ww-record-negative ww-pull \
 	ww-import ww-scan ww-review ww-features ww-train ww-evaluate \
 	x1-console x1-login x1-backup x1-ssh x1-push x1-firmware \
-	x1-firmware-verify x1-firmware-inspect x1-firmware-decrypt x1-test
+	x1-firmware-verify x1-firmware-inspect x1-firmware-decrypt \
+	x1-firmware-pack x1-image x1-stage-ota x1-ota-server \
+	x1-ota-window-check x1-ota-window-load x1-ota-window-unload x1-test
 
 ESPHOME_VERSION := 2026.9.0
 ESPHOME := uvx --from esphome==$(ESPHOME_VERSION) esphome
@@ -243,6 +245,49 @@ x1-firmware-inspect:
 x1-firmware-decrypt:
 	$(if $(FILE),,$(error Set FILE=<package.bin>))
 	python3 -I scripts/x1_firmware_decrypt.py $(if $(OUT),-o $(OUT),--list) $(FILE)
+
+# Repack a stock package, replacing sections (plaintext) and/or manifest fields.
+#   make x1-firmware-pack FILE=<stock.bin> OUT=<out.bin> \
+#       REPLACE=normal_fs=<plaintext> SET=release_date=<date>
+x1-firmware-pack:
+	$(if $(FILE),,$(error Set FILE=<stock.bin>))
+	$(if $(OUT),,$(error Set OUT=<out.bin>))
+	python3 -I scripts/x1_firmware_pack.py $(FILE) -o $(OUT) \
+		$(if $(REPLACE),--replace $(REPLACE)) $(if $(SET),--set $(SET))
+
+# Build a flashable OTA that bakes Dropbear SSH into the RootFS (offline; no
+# device write - flashing stays behind the M2.5 gate). Needs docker + openssl.
+X1_DROPBEAR ?= $(HOME)/x1-omni-tools/dropbear/dropbearmulti
+X1_AUTH_KEYS ?= $(HOME)/x1-omni-tools/dropbear/authorized_keys
+X1_IMAGE_OUT ?= $(HOME)/x1-omni-tools/m2.5
+x1-image:
+	$(if $(FILE),,$(error Set FILE=<stock-package.bin>))
+	python3 -I scripts/x1_build_image.py $(FILE) \
+		--dropbear $(X1_DROPBEAR) --authorized-keys $(X1_AUTH_KEYS) \
+		--out $(X1_IMAGE_OUT) $(ARGS)
+
+# Transfer a built package to /data/fw.bin on the robot over SSH (transfer only;
+# flashing is the M2.5b gate). FILE defaults to the newest built image.
+x1-stage-ota:
+	scripts/x1_stage_ota.sh $(FILE) $(ARGS)
+
+# Serve a built package to the robot like the Ecovacs OTA server (the full image
+# is too big for /data, so recovery downloads it to /tmp). Needs the robot to be
+# able to reach the Mac (an isolation exception) and DNS/hosts pointing
+# portal-ww.ecouser.net at the server. Serves only; flashing is the M2.5b gate.
+# Binding :443 needs sudo; use ARGS="--port 8443" for an unprivileged test port.
+x1-ota-server:
+	python3 -I scripts/x1_ota_server.py $(if $(FILE),--package $(FILE)) $(ARGS)
+
+# Temporary, narrow isolation exception so the robot can reach the OTA server
+# (robot -> Mac bridge, OTA port only). load/unload need sudo; set X1_SSH_HOST
+# and optionally X1_OTA_PORT. Remove it with x1-ota-window-unload after flashing.
+x1-ota-window-check:
+	scripts/x1_ota_window.sh check
+x1-ota-window-load:
+	scripts/x1_ota_window.sh load
+x1-ota-window-unload:
+	scripts/x1_ota_window.sh unload
 
 x1-test:
 	uvx --python 3.12 --from pytest==8.3.5 pytest -q -p no:cacheprovider tests/x1

@@ -301,8 +301,16 @@ Further setup and operational guides live in the `docs/` directory:
   Home Assistant integration. It reads and backs up only; it never flashes.
 - `docs/x1_omni_firmware.md` fetches and verifies the vendor's stock OTA
   firmware packages for the X1 OMNI (kept outside the repository) as the
-  reference for building our own Valetudo image, and records the OTA API
-  update path.
+  reference for building our own Valetudo image, records the OTA API update
+  path, and documents the decrypted container format and the on-device flash
+  flow.
+- `docs/x1_omni_m2.md` (M2.5) builds a flashable OTA that bakes Dropbear SSH
+  into the RootFS, repacked into the vendor container so the stock updater
+  installs it (local HTTP OTA server → recovery). Flashed on the unit; Dropbear
+  auto-starts at boot.
+- `docs/x1_omni_valetudo.md` (M3) is the plan for running Valetudo on the X1:
+  the local control surface (`medusa`/`mdsctl`/ROS), the cloud stack to
+  displace, and the image-overlay deployment model reusing the M2.5 pipeline.
 
 ## Makefile helpers
 
@@ -340,6 +348,10 @@ make x1-firmware      # fetch and verify the X1 OMNI stock OTA firmware (outside
 make x1-firmware-verify   # offline re-hash of the local X1 OMNI firmware packages
 make x1-firmware-inspect FILE=<pkg.bin>   # list the OTA container's sections
 make x1-firmware-decrypt FILE=<pkg.bin> [OUT=<dir>]   # decrypt the OTA sections (manifest, rootfs, …)
+make x1-firmware-pack FILE=<stock.bin> OUT=<out.bin> REPLACE=<name>=<plaintext> [SET=<key>=<val>]   # repack the OTA container
+make x1-image FILE=<stock.bin>   # build a flashable OTA with Dropbear baked into the RootFS (offline; no device write)
+make x1-stage-ota [FILE=<pkg.bin>]   # transfer a built OTA to /data/fw.bin over SSH (transfer only; flashing is gated)
+make x1-ota-server [FILE=<pkg.bin>] [ARGS="--port 8443 --host <ip>"]   # serve a built OTA like the vendor server (recovery downloads to /tmp)
 make x1-test          # X1 OMNI tooling tests
 ```
 

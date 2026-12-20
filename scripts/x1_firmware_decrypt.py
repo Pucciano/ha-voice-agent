@@ -133,9 +133,9 @@ def main(argv=None):
     for index, name, plaintext, manifest in decrypt_package(data):
         if manifest is not None:
             print(
-                f"{manifest['fw_product']} {manifest['product']} "
-                f"fw {manifest['fw_ver']} mcu {manifest.get('mcu_ver', '?')} "
-                f"({manifest['release_date']})"
+                f"{manifest.get('fw_product', '?')} {manifest.get('product', '?')} "
+                f"fw {manifest.get('fw_ver', '?')} mcu {manifest.get('mcu_ver', '?')} "
+                f"({manifest.get('release_date', '?')})"
             )
         magic = plaintext[:4]
         print(f"  {index:>2} {name:<20} {len(plaintext):>10,}  {magic!r}")
