@@ -1,0 +1,180 @@
+# Home Assistant automations of the bathroom heating (issue #34). Each one is
+# deployed through the automation config API under its id; keep this copy
+# and Home Assistant in sync. See docs/bathroom_heating.md.
+#
+# The thermostat (Sonoff TRVZB via Zigbee2MQTT) always runs in mode "heat";
+# Home Assistant sets its target temperature. Its own weekly schedule is not
+# used. While the bathroom window is open, window_heating_off
+# (window_alert/automation.yaml) switches it off; when the window closes,
+# bathroom_heating_apply sets the current target again.
+
+# Comfort on: on workdays (binary_sensor.arbeitstag) at "Start Arbeitstag",
+# on other days at "Start freier Tag", if somebody is at home. Comfort off:
+# at "Nachtabsenkung" and when the last person leaves.
+- id: bathroom_heating_schedule
+  alias: Badheizung Zeitplan
+  description: Schaltet das Bad morgens auf Komfort und abends oder beim Verlassen auf Standby.
+  mode: queued
+  max: 5
+  triggers:
+    - trigger: time
+      id: workday_morning
+      at: input_datetime.bathroom_heating_workday_start
+    - trigger: time
+      id: free_day_morning
+      at: input_datetime.bathroom_heating_free_day_start
+    - trigger: time
+      id: night
+      at: input_datetime.bathroom_heating_night
+    - trigger: state
+      id: leaving
+      entity_id: zone.home
+      to: "0"
+      not_from:
+        - unknown
+        - unavailable
+  variables:
+    workday: "{{ is_state('binary_sensor.arbeitstag', 'on') }}"
+    home: "{{ states('zone.home') | int(0) > 0 }}"
+    comfort: >-
+      {%- if trigger.id == 'workday_morning' -%} {{ 'on' if workday and home else 'keep' }}
+      {%- elif trigger.id == 'free_day_morning' -%} {{ 'on' if not workday and home else 'keep' }}
+      {%- else -%} off
+      {%- endif -%}
+  conditions:
+    - alias: Something to change
+      condition: template
+      value_template: "{{ comfort in ['on', 'off'] and not is_state('input_boolean.bathroom_heating_comfort', comfort) }}"
+  actions:
+    - action: "input_boolean.turn_{{ comfort }}"
+      target:
+        entity_id: input_boolean.bathroom_heating_comfort
+
+# Sets the thermostat to "heat" with the comfort or standby temperature
+# whenever the target changes, the window closes, the thermostat comes back
+# or Home Assistant starts, unless the window is open. A target set by hand
+# on the thermostat or in the dashboard stays until the next change.
+- id: bathroom_heating_apply
+  alias: Badheizung Sollwert
+  description: Stellt am Bad-Thermostat die Komfort- oder Standbytemperatur ein, solange das Fenster zu ist.
+  mode: queued
+  max: 5
+  triggers:
+    - trigger: state
+      entity_id:
+        - input_boolean.bathroom_heating_comfort
+        - input_number.bathroom_heating_comfort_temperature
+        - input_number.bathroom_heating_standby_temperature
+      not_from:
+        - unknown
+        - unavailable
+    - trigger: state
+      entity_id:
+        - binary_sensor.bathroom_window_contact
+      from: "on"
+      to: "off"
+    - trigger: state
+      entity_id: climate.bathroom_thermostat
+      from:
+        - unknown
+        - unavailable
+    - trigger: homeassistant
+      event: start
+  variables:
+    climate: climate.bathroom_thermostat
+    contacts:
+      - binary_sensor.bathroom_window_contact
+    target: >-
+      {{ states('input_number.bathroom_heating_comfort_temperature'
+                if is_state('input_boolean.bathroom_heating_comfort', 'on')
+                else 'input_number.bathroom_heating_standby_temperature') | float(0) }}
+  conditions:
+    - alias: Window closed
+      condition: template
+      value_template: "{{ contacts | select('is_state', 'on') | list | length == 0 }}"
+    - alias: Thermostat reachable and target known
+      condition: template
+      value_template: "{{ states(climate) not in ['unknown', 'unavailable'] and target | float > 0 }}"
+    - alias: Not already at the target
+      condition: template
+      value_template: >-
+        {{ not (is_state(climate, 'heat')
+                and state_attr(climate, 'temperature') | float(0) == target | float) }}
+  actions:
+    - action: climate.set_temperature
+      target:
+        entity_id: "{{ climate }}"
+      data:
+        hvac_mode: heat
+        temperature: "{{ target | float }}"
+
+# The thermostat sits at the radiator and reads several degrees too warm,
+# so it regulates on the room sensor: "temperature_sensor_select" external
+# and the room temperature written to "external_temperature_input" on every
+# change and every 30 minutes. If the room sensor has no value for an hour,
+# the thermostat falls back to its internal sensor until the room sensor is
+# back.
+- id: bathroom_thermostat_room_sensor
+  alias: Badheizung Raumsensor
+  description: Gibt dem Bad-Thermostat die Temperatur des Raumsensors.
+  mode: queued
+  max: 5
+  triggers:
+    - trigger: state
+      entity_id: sensor.bathroom_climate_temperature
+    - trigger: time_pattern
+      minutes: /30
+    - trigger: state
+      entity_id: climate.bathroom_thermostat
+      from:
+        - unknown
+        - unavailable
+    - trigger: homeassistant
+      event: start
+    - trigger: state
+      id: lost
+      entity_id: sensor.bathroom_climate_temperature
+      to:
+        - unknown
+        - unavailable
+      for:
+        hours: 1
+  variables:
+    room: "{{ states('sensor.bathroom_climate_temperature') }}"
+    source: select.bathroom_thermostat_temperature_sensor_select
+    value: number.bathroom_thermostat_external_temperature_input
+  conditions:
+    - alias: Thermostat reachable
+      condition: template
+      value_template: "{{ has_value(source) }}"
+  actions:
+    - choose:
+        - conditions:
+            - alias: Room sensor has a value
+              condition: template
+              value_template: "{{ is_number(room) and 0 <= room | float <= 99.9 }}"
+          sequence:
+            - if: "{{ states(value) | float(-1) != room | float | round(1) }}"
+              then:
+                - action: number.set_value
+                  target:
+                    entity_id: "{{ value }}"
+                  data:
+                    value: "{{ room | float | round(1) }}"
+            - if: "{{ not is_state(source, 'external') }}"
+              then:
+                - action: select.select_option
+                  target:
+                    entity_id: "{{ source }}"
+                  data:
+                    option: external
+        - conditions:
+            - alias: Room sensor lost for an hour
+              condition: template
+              value_template: "{{ trigger.id == 'lost' and not is_state(source, 'internal') }}"
+          sequence:
+            - action: select.select_option
+              target:
+                entity_id: "{{ source }}"
+              data:
+                option: internal

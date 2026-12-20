@@ -3,10 +3,10 @@
 # API under its id; keep this copy and Home Assistant in sync. See
 # docs/window_alert.md.
 #
-# The radiator thermostats are not in Home Assistant yet, so for now the
-# voice assistant only reminds us to turn the heating off. The room table
-# `rooms` is meant to get each room's climate entity later, so the heating
-# of a room can be switched off while one of its windows is open.
+# A room whose radiator thermostat is in Home Assistant has its climate
+# entity in the room table `rooms`; window_heating_off switches that heating
+# off as soon as one of the room's contacts opens. The announcement stays as
+# a reminder for every room.
 
 # Every AIVI satellite says once per opening which window has been open for
 # input_number.window_alert_delay minutes, if the outdoor temperature is at
@@ -18,8 +18,10 @@
 #
 # The trigger fires once when the window has stayed open for the delay; if
 # the condition does not hold at that moment, nothing is said for this
-# opening. The outdoor temperature is the measured value of DWD, with met.no
-# as fallback. Missing or non-numeric values say nothing.
+# opening. The outdoor temperature is sensor.outdoor_temperature (balcony
+# sensor, then DWD, then met.no; config/homeassistant/helpers/
+# outdoor_temperature.jinja); should that helper itself have no number, DWD
+# and met.no are read directly. Missing or non-numeric values say nothing.
 #
 # The announcement plays on the media player "Audioausgang" of every
 # available satellite, found by its entity id, so new satellites need no
@@ -54,7 +56,7 @@
     rooms: &rooms
       living_room:
         where: Im Wohnzimmer
-        temperature: sensor.living_room_climate_temperatur
+        temperature: sensor.living_room_climate_temperature
         contacts:
           binary_sensor.living_room_window_left_contact: das linke Fenster
           binary_sensor.living_room_window_center_contact: das mittlere Fenster
@@ -62,7 +64,7 @@
           binary_sensor.living_room_balcony_door_contact: die Balkontür
       child_room:
         where: Im Kinderzimmer
-        temperature: sensor.kinderzimmer_child_room_climate_temperatur
+        temperature: sensor.child_room_climate_temperature
         contacts:
           binary_sensor.child_room_window_left_contact: das linke Fenster
           binary_sensor.child_room_window_right_contact: das rechte Fenster
@@ -74,12 +76,14 @@
           binary_sensor.bed_room_window_right_contact: das rechte Fenster
       office:
         where: Im Arbeitszimmer
-        temperature: sensor.timmerflotte_temp_hmd_sensor_temperatur
+        temperature: sensor.office_climate_temperature
         contacts:
           binary_sensor.office_window_contact: das Fenster
       bathroom:
         where: Im Bad
         temperature: sensor.bathroom_climate_temperature
+        climate: climate.bathroom_thermostat
+        restored_by: automation.bathroom_heating_apply
         contacts:
           binary_sensor.bathroom_window_contact: das Fenster
     tts_engine: tts.piper_2
@@ -94,8 +98,9 @@
       {{ ns.room }}
     indoor: "{{ states(room.temperature) if room.temperature is defined else 'unknown' }}"
     outdoor: >-
+      {%- set o = states('sensor.outdoor_temperature') -%}
       {%- set dwd = state_attr('weather.dwd', 'temperature') -%}
-      {{ dwd if is_number(dwd) else state_attr('weather.forecast_zuhause', 'temperature') }}
+      {{ o if is_number(o) else dwd if is_number(dwd) else state_attr('weather.forecast_zuhause', 'temperature') }}
     delta: "{{ states('input_number.window_alert_delta') | float(2) }}"
     minutes: "{{ states('input_number.window_alert_delay') | int(5) }}"
     players: >-
@@ -190,3 +195,134 @@
       data:
         title: Fenster offen
         message: "Noch offen: {{ open_contacts | join(', ') }}."
+
+# The heating of a room is switched off at once when one of its contacts
+# opens while the room's thermostat is heating (any mode but "off"). The
+# previous mode and target temperature are kept in
+# input_text.window_heating_saved, so they survive a restart, and are put
+# back when all contacts of the room are closed again. If somebody switched
+# the thermostat on by hand in the meantime, it is left alone and only the
+# saved entry is dropped. A room with `restored_by` (an automation that sets
+# the room's target itself when the window closes, see bathroom_heating/)
+# is not restored here while that automation is on; only its entry is
+# dropped. A thermostat that is unavailable when the window
+# closes keeps its entry until the next close or restart.
+#
+# The saved value is a space separated list of
+# "<climate entity>:<hvac mode>:<target temperature>". The trigger lists the
+# contacts of every room with a climate entity; the test checks that they
+# agree.
+- id: window_heating_off
+  alias: Fensterhinweis Heizung aus
+  description: Schaltet die Heizung eines Raums aus, solange dort ein Fenster offen ist, und stellt sie danach wieder her.
+  mode: queued
+  max: 20
+  triggers:
+    - trigger: state
+      id: opened
+      entity_id:
+        - binary_sensor.bathroom_window_contact
+      from: "off"
+      to: "on"
+    - trigger: state
+      id: closed
+      entity_id:
+        - binary_sensor.bathroom_window_contact
+      from: "on"
+      to: "off"
+    # Catches a window closed while Home Assistant was down.
+    - trigger: homeassistant
+      id: closed
+      event: start
+  variables:
+    rooms: *rooms
+    contact: "{{ trigger.entity_id | default('') }}"
+    saved: >-
+      {%- set ns = namespace(saved={}) -%}
+      {%- for item in states('input_text.window_heating_saved').split() if item.count(':') == 2 -%}
+        {%- set entity, mode, temperature = item.split(':') -%}
+        {%- set ns.saved = dict(ns.saved, **{entity: {'mode': mode, 'temperature': temperature}}) -%}
+      {%- endfor -%}
+      {{ ns.saved }}
+    # Thermostats to switch off: the room of the opened contact, if it heats
+    # and is not switched off by us already.
+    switch_off: >-
+      {%- set ns = namespace(list=[]) -%}
+      {%- if trigger.id == 'opened' -%}
+        {%- for id, r in rooms.items() if contact in r.contacts and r.climate is defined -%}
+          {%- if states(r.climate) not in ['off', 'unknown', 'unavailable'] and r.climate not in saved -%}
+            {%- set ns.list = ns.list + [r.climate] -%}
+          {%- endif -%}
+        {%- endfor -%}
+      {%- endif -%}
+      {{ ns.list }}
+    # Saved thermostats whose room is closed again and that can be reached.
+    release: >-
+      {%- set ns = namespace(list=[]) -%}
+      {%- if trigger.id == 'closed' -%}
+        {%- for id, r in rooms.items() if r.climate is defined and r.climate in saved -%}
+          {%- if r.contacts | select('is_state', 'on') | list | length == 0
+                 and states(r.climate) not in ['unknown', 'unavailable'] -%}
+            {%- set ns.list = ns.list + [r.climate] -%}
+          {%- endif -%}
+        {%- endfor -%}
+      {%- endif -%}
+      {{ ns.list }}
+    # Of those, the ones still off and not restored by their room's own
+    # automation; the others were switched on by hand.
+    resume: >-
+      {%- set ns = namespace(list=[]) -%}
+      {%- for id, r in rooms.items() if r.climate is defined and r.climate in release -%}
+        {%- if is_state(r.climate, 'off')
+               and not (r.restored_by is defined and is_state(r.restored_by, 'on')) -%}
+          {%- set ns.list = ns.list + [r.climate] -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ ns.list }}
+    new_saved: >-
+      {%- set ns = namespace(items=[]) -%}
+      {%- for entity, s in saved.items() if entity not in release -%}
+        {%- set ns.items = ns.items + [entity ~ ':' ~ s.mode ~ ':' ~ s.temperature] -%}
+      {%- endfor -%}
+      {%- for entity in switch_off -%}
+        {%- set ns.items = ns.items + [entity ~ ':' ~ states(entity) ~ ':' ~ state_attr(entity, 'temperature')] -%}
+      {%- endfor -%}
+      {{ ns.items | join(' ') }}
+  conditions:
+    - alias: Something to switch off or to restore
+      condition: template
+      value_template: "{{ switch_off | length > 0 or release | length > 0 }}"
+  actions:
+    # Save first, so a failing thermostat call cannot lose the old mode.
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.window_heating_saved
+      data:
+        value: "{{ new_saved }}"
+    - if: "{{ switch_off | length > 0 }}"
+      then:
+        - action: climate.set_hvac_mode
+          target:
+            entity_id: "{{ switch_off }}"
+          data:
+            hvac_mode: "off"
+    - repeat:
+        for_each: "{{ resume }}"
+        sequence:
+          - variables:
+              mode: "{{ saved[repeat.item].mode }}"
+              temperature: "{{ saved[repeat.item].temperature }}"
+          - if: "{{ mode == 'heat' and is_number(temperature) }}"
+            then:
+              - action: climate.set_temperature
+                target:
+                  entity_id: "{{ repeat.item }}"
+                data:
+                  hvac_mode: heat
+                  temperature: "{{ temperature | float }}"
+            else:
+              - action: climate.set_hvac_mode
+                target:
+                  entity_id: "{{ repeat.item }}"
+                data:
+                  hvac_mode: "{{ mode }}"

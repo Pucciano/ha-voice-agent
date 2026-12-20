@@ -38,7 +38,7 @@ The living room, from top to bottom:
 | Licht · Wohnzimmer | Vitrine, Pendel, Stehlampe; "Alle N aus" turns off every counted light in the flat after a confirmation |
 | Fernsehen | The TV with its power (switch "Fernsehen", see `docs/tv_power.md`): "Aus · ohne Strom", "Standby", "Startet", "Fährt hoch" (the TV reports on without a picture after a cold start), "An" with the app and the power draw, "Schaltet aus"; the app shows only with a name from the Android TV Remote options, or "Startseite" for the launcher, never as a package id. A tap switches it on or off, a long press opens the media player |
 | Musik | Active Bluesound player, play controls, volume, room chips to join or leave the group |
-| Raumklima | Temperature, humidity and window state per room, with the time a window was opened |
+| Raumklima | Temperature, humidity and window state per room, with the time a window was opened; for a room with a thermostat a chip with flame and target, tap opens the thermostat (`docs/bathroom_heating.md`) |
 | Strom | Grid import today in kWh, its work price cost, hourly bars and the change against yesterday until the same full hour; the current power in the heading (amber from 3 kW). A tap opens the subview `strom` |
 | Geräte | Washing machine and dryer, while one of them runs or draws more than 5 W |
 
