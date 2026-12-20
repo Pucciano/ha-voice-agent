@@ -34,13 +34,24 @@ repository creates them.
 | `sensor.x1_omni_map_geometry` | Map geometry in robot millimetres for the map card: rooms (contour, name, type, neighbours, cleaning order), furniture, no-go and no-mop boundaries, walls. State is a revision counter. Contract: `docs/home-assistant-map.md` in the ecovacs-x1-omni research repository |
 | `sensor.x1_omni_map_edit` | Outcome of the last map edit the card sent (`ok`, `error`, `detail`); state is the request id |
 | `text.x1_omni_room_<id>_name` | One per robot room (configuration entities on the device page, "Raumname <id>"). State is the name the map shows; setting it renames the room on the robot (1 to 32 characters, room type and icon kept). The new name appears on the map labels and room chips within a few seconds. Not yet on the dashboard |
+| `camera.x1_omni_camera` | Live view of the robot's camera (local KVS replica, research repository `ecovacs-x1-omni/deploy/kvs/`). Shown as a native `picture-entity` card (`camera_view: live`) in the Kamera section |
+| `switch.x1_omni_camera` | "Kamera-Übertragung": on starts a live-view session (the backend arms its local viewer, verifies the robot's live-view secret, sends `StartAkvsVideo`/`videoOpened` and waits for frames), off ends it (the viewer drops the session; the robot has no working stop command, so this is the only way). The state is whether the viewer receives frames, so it also turns off by itself if the session breaks. Needs the secret file and the viewer's control listener on the backend host (`deploy/kvs/README.md` in the research repository). Replaces the former `button.x1_omni_camera_start`/`_stop` |
+
+The automation `x1_omni_camera_stream_reset` ("Saugroboter-Kamera zurücksetzen",
+`config/homeassistant/vacuum_camera/automation.yaml`, posted as JSON to
+`/api/config/automation/config/x1_omni_camera_stream_reset`) reloads the generic camera entry
+10 s after the switch goes off, and on "on" if the camera is still unavailable. Home Assistant
+marks a camera unavailable once its stream worker fails, which every "off" causes (the RTSP
+source disappears), and only a later successful stream start clears it; the live card starts
+no stream for an unavailable entity, so without the reload the picture would stay at "nicht
+verfügbar" after the first off/on cycle.
 
 The header of the dashboard is the shared one and reads lights, windows and
 persons of the house, as on the other wall displays.
 
 ## Layout
 
-`main`: header, the status card, "Karte", "Räume", "Steuerung", "Saugstufe" and "Wassermenge". `side`:
+`main`: header, the status card, "Karte", "Kamera", "Räume", "Steuerung", "Saugstufe" and "Wassermenge". `side`:
 "Fehler" (only while the error code is not 0), "Station" and "Letzte
 Reinigung". Portrait shows one column, a landscape screen of 900 CSS px or
 more shows two.
@@ -49,6 +60,7 @@ more shows two.
 |---|---|
 | Saugroboter | State text from `sensor.x1_omni_status` in large type, the connection pill, battery bar with percentage and charging icon (green while charging, amber below 20 %) |
 | Karte | `custom:x1-map-card` (see "Map card" below): the map with room tints, furniture, boundaries and the robot in 2D, or a rotatable 3D model of the flat with furniture. Below the map a tool bar for room cleaning and map editing |
+| Kamera | Live view of `camera.x1_omni_camera`, with one toggle icon in the section's corner (`switch.x1_omni_camera`, lit while streaming). The live card is only mounted while the switch is on, which means frames are arriving: a live card opened earlier gets a 404 from the still empty RTSP source and does not retry once the stream starts. While the switch is off a placeholder ("Kamera aus") is shown. Turning it on takes about 3 s, or up to about 25 s right after a stop |
 | Räume | One chip per room of `sensor.x1_omni_rooms`, sorted by name, as the robot reports them. A tap asks "<Raum> jetzt reinigen?" and publishes the room id as a JSON list (`["2"]`, retain off, QoS 1) to `ecovacs-local/x1-omni/command/clean_segments` with `mqtt.publish`. The chips are dimmed and do nothing while the vacuum is cleaning or returning, or unavailable. The section is hidden while there are no rooms. There are twelve slots; more rooms need more slots in `wd_vacuum_rooms` |
 | Steuerung | Four tiles: Start (Fortsetzen while paused), Pause, Stopp, Zur Station. A tile is dimmed and does nothing when the action does not fit the state (Pause only while cleaning, Stopp while cleaning, paused or returning, Zur Station unless docked or already returning). Stopp and Zur Station ask for confirmation |
 | Saugstufe | Four chips "Stufe 0", "Stufe 1", "Stufe 2", "Stufe 1000"; the current `fan_speed` is highlighted, a tap calls `vacuum.set_fan_speed`. Only numbers are shown because the names of the levels are not verified |
