@@ -321,6 +321,29 @@ def test_scanner_watchdog_survives_unexpected_errors(monkeypatch) -> None:
     run(body)
 
 
+def test_silent_scanner_ends_the_proxy_after_three_restarts(monkeypatch) -> None:
+    monkeypatch.setattr(bluez, "SCANNER_RETRY", 0)
+    monkeypatch.setattr(bluez, "SCANNER_SILENCE", -1)
+
+    async def body() -> None:
+        events: list = []
+        backend = make_backend(events)
+        backend._scanner = object()  # type: ignore[assignment]
+        # An advertisement in between resets the count.
+        for _ in range(2):
+            assert await backend._check_scanner()
+        backend._advertisement("advert")  # type: ignore[arg-type]
+        for _ in range(3):
+            assert await backend._check_scanner()
+        assert events.count("scanner started") == 5
+        await asyncio.wait_for(backend._watch_scanner(), 1)
+        reasons = [e for e in events if isinstance(e, str) and "restarts" in e]
+        assert len(reasons) == 1 and "after 3 scanner restarts" in reasons[0]
+        assert events.count("scanner started") == 5
+
+    run(body)
+
+
 def test_gatt_errors_map_to_esp_codes() -> None:
     async def fails(exc: BaseException):
         raise exc
