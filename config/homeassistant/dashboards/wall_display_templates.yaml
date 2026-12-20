@@ -317,7 +317,7 @@ button_card_templates:
         binary_sensor.kitchen_dishwasher_leak_water_leak:
           where: bei der Spülmaschine
           place: Küche
-        binary_sensor.klippbok_water_leak_sensor_wasserleck:
+        binary_sensor.laundry_leak_water_leak:
           where: in der Waschküche
           place: Waschküche
       sensors: |
