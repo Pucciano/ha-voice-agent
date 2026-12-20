@@ -253,6 +253,33 @@ before Internet Sharing's routing - the precedence the design relies on. A
 **new** SSH session to the robot succeeded after loading, and further SSH
 sessions keep working with the anchor active.
 
+## Capture window (temporary exception for the cloud protocol work)
+
+For the work on a local replica of the vendor cloud, the robot has to reach
+a capture server on the Mac and finish its onboarding checks. That is a much
+wider hole than the OTA window, so it is a separate anchor that is loaded only
+for a capture session:
+
+- Rules: [`scripts/x1/mac/pf.x1-capture-window.conf`](../scripts/x1/mac/pf.x1-capture-window.conf),
+  loaded by [`scripts/x1_capture_window.sh`](../scripts/x1_capture_window.sh)
+  (`make x1-capture-window-check` / `-status` / `-load` / `-unload`).
+- Anchor `com.apple/051.x1-capture-window`: it sorts after
+  `050.x1-ota-window` and **before** `100.x1-isolation`, so its `pass quick`
+  rules win; the isolation anchor is never modified.
+- Scope: everything the robot (`X1_SSH_HOST`) and an optional phone
+  (`X1_PHONE_ADDR`) start is passed, to the Mac and through a NAT out the Mac's
+  WAN interface (`X1_WAN_IF`, default: the default route) to the internet. The
+  robot's DNS (UDP 53) is redirected to a local DNS container on port 15353,
+  which logs the names and points the cloud hosts at the Mac. Every other host
+  on the robot LAN stays blocked.
+- **The robot has internet access while the window is loaded.** Its cloud
+  traffic only stays local because the robot's `/etc/hosts` and the DNS
+  container redirect the cloud hosts to the Mac.
+- Addresses come from `x1.env` and the environment at load time
+  (`pfctl -D`), so none is written in the repository. `load`/`unload` need
+  `sudo`; the anchor is volatile (gone on reboot or pf reload). Run
+  `make x1-capture-window-unload` as soon as the session is over.
+
 ## Status
 
 | Item | Status |
@@ -266,4 +293,5 @@ sessions keep working with the anchor active.
 | New SSH session with the anchor active | shown |
 | Station client on `wlan1` unaffected | **open** - station AP was down before loading (robot-side), not verifiable in this run |
 | Persistence across reboot / sharing restart | open (separate step) |
+| Capture window anchor | prepared, loaded only for capture sessions |
 | Production IoT WLAN (OPNsense) | **out of scope** |
