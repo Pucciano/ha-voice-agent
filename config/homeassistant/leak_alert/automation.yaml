@@ -1,0 +1,62 @@
+# Home Assistant automation: warn when a water leak sensor gets wet, in the
+# laundry room or at the dishwasher in the kitchen. It is deployed through
+# the automation config API under its id; keep this copy and Home Assistant
+# in sync. See docs/leak_alert.md.
+#
+# Both iPhones get a time-sensitive push notification, then every available
+# AIVI satellite says the warning, whether or not somebody is at home. The
+# repository keeps placeholders for the notify actions, because the ids carry
+# our names; the deploy puts in the real ids from a local file.
+id: water_leak_alert
+alias: Wasseralarm
+description: Warnt per Mitteilung und Ansage, wenn ein Wassermelder in der Waschküche oder Küche Wasser meldet.
+# Queued, so that a second wet sensor is not dropped.
+mode: queued
+max: 4
+triggers:
+  - trigger: state
+    entity_id:
+      - binary_sensor.laundry_leak_water_leak
+      - binary_sensor.kitchen_dishwasher_leak_water_leak
+    to: "on"
+variables:
+  # Sensor -> spoken place. Keep in step with the trigger.
+  places:
+    binary_sensor.laundry_leak_water_leak: in der Waschküche
+    binary_sensor.kitchen_dishwasher_leak_water_leak: bei der Spülmaschine in der Küche
+  # A manual run has no triggering sensor and names no place.
+  place: "{{ places.get(trigger.entity_id | default(''), '') }}"
+  message: >-
+    Achtung, Wasseralarm!
+    {{ 'Der Wassermelder ' ~ place if place else 'Ein Wassermelder' }} meldet Wasser.
+actions:
+  - action: notify.mobile_app_<person-1-phone>
+    continue_on_error: true
+    data: &push
+      title: Wasseralarm
+      message: "{{ message }}"
+      data:
+        push:
+          interruption-level: time-sensitive
+  - action: notify.mobile_app_<person-2-phone>
+    continue_on_error: true
+    data: *push
+  - variables:
+      players: >-
+        {{ integration_entities('esphome')
+           | select('match', 'media_player[.].*_aivi_satellit_audioausgang$')
+           | select('has_value') | list }}
+  - condition: template
+    value_template: "{{ players | length > 0 }}"
+  - action: tts.speak
+    target:
+      entity_id: tts.piper_2
+    data:
+      media_player_entity_id: "{{ players }}"
+      message: "{{ message }}"
+      language: de_DE
+      options:
+        voice: de_DE-thorsten-medium
+  # Let this announcement finish before a queued one starts.
+  - delay:
+      seconds: 10
