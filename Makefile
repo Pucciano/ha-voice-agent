@@ -9,7 +9,9 @@
 	x1-console x1-login x1-backup x1-ssh x1-push x1-firmware \
 	x1-firmware-verify x1-firmware-inspect x1-firmware-decrypt \
 	x1-firmware-pack x1-image x1-stage-ota x1-ota-server \
-	x1-ota-window-check x1-ota-window-load x1-ota-window-unload x1-test
+	x1-ota-window-check x1-ota-window-load x1-ota-window-unload \
+	x1-capture-window-check x1-capture-window-load x1-capture-window-unload \
+	x1-capture-window-status x1-test
 
 ESPHOME_VERSION := 2026.9.0
 ESPHOME := uvx --from esphome==$(ESPHOME_VERSION) esphome
@@ -288,6 +290,19 @@ x1-ota-window-load:
 	scripts/x1_ota_window.sh load
 x1-ota-window-unload:
 	scripts/x1_ota_window.sh unload
+
+# Capture window: a wider, still narrow isolation exception that lets the robot
+# reach a local capture/replica server on the Mac for the cloud protocol work
+# (onboarding + MQTT/XMPP) on a fixed port set. load/unload need sudo; set
+# X1_SSH_HOST. Remove it with x1-capture-window-unload after capturing.
+x1-capture-window-check:
+	scripts/x1_capture_window.sh check
+x1-capture-window-status:
+	scripts/x1_capture_window.sh status
+x1-capture-window-load:
+	scripts/x1_capture_window.sh load
+x1-capture-window-unload:
+	scripts/x1_capture_window.sh unload
 
 x1-test:
 	uvx --python 3.12 --from pytest==8.3.5 pytest -q -p no:cacheprovider tests/x1
