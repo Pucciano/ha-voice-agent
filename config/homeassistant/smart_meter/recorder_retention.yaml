@@ -1,0 +1,42 @@
+# Home Assistant automation: keep the electricity data for 12 months and
+# everything else for 10 days. Deployed through the automation config API
+# under its id; keep this copy and Home Assistant in sync. See "Data
+# retention" in docs/smart_meter.md.
+#
+# The retention of the recorder is global, so configuration.yaml sets it to
+# 365 days (recorder: purge_keep_days: 365). Every night, after the purge of
+# the recorder at 04:12, this automation deletes the older states of all
+# entities that are not electricity data. Kept are the meter, the tariff, the
+# plug sensors for power and energy, and every sensor with the device class
+# power or energy (so a renamed plug does not lose its history). The long
+# term statistics are not touched; Home Assistant never deletes them.
+- id: recorder_retention
+  alias: Verlauf aufräumen (außer Strom)
+  description: Löscht jede Nacht Verlaufsdaten, die älter als 10 Tage sind. Stromdaten bleiben 12 Monate erhalten.
+  mode: single
+  triggers:
+    - trigger: time
+      at: "04:40:00"
+  actions:
+    - variables:
+        keep_named: >-
+          {{ states.sensor
+             | selectattr('entity_id', 'match',
+                 'sensor\.(bitshake_smartmeterreader_ehz_.*|electricity_.*|.*_plug(_\d+)?_(power|energy))$')
+             | map(attribute='entity_id') | list }}
+        keep_class: >-
+          {{ states.sensor
+             | selectattr('attributes.device_class', 'defined')
+             | selectattr('attributes.device_class', 'in', ['power', 'energy'])
+             | map(attribute='entity_id') | list }}
+    - action: recorder.purge_entities
+      data:
+        keep_days: 10
+        # Whole domains instead of every entity: the full list is larger than
+        # the 32 KiB the recorder accepts for the data of one event.
+        domains: >-
+          {{ states | map(attribute='domain') | unique
+             | reject('eq', 'sensor') | list }}
+        entity_id: >-
+          {{ states.sensor | map(attribute='entity_id')
+             | reject('in', keep_named + keep_class) | list }}
