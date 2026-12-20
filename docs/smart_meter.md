@@ -186,6 +186,38 @@ it; that is expected.
   the entry, then rename the entity to `automation.smart_meter_data_check`
   once.
 
+## Data retention
+
+Detailed electricity data is kept for 12 months, hourly values without limit
+(since 2026-12-16):
+
+| Data | Kept |
+|---|---|
+| States of the meter, the tariff and the plug sensors for power and energy (the meter reports every 10 s) | 365 days |
+| 5 minute statistics of all sensors | 365 days |
+| States of all other entities | 10 days |
+| Hourly long term statistics | without limit, Home Assistant never deletes them |
+
+- **Recorder:** the retention is global and can only be set in
+  `configuration.yaml`; a change needs a restart:
+
+  ```yaml
+  recorder:
+    purge_keep_days: 365
+  ```
+
+- **Automation** `automation.recorder_retention` ("Verlauf aufräumen (außer
+  Strom)", `config/homeassistant/smart_meter/recorder_retention.yaml`) runs
+  at 04:40 and deletes the older states of everything else with
+  `recorder.purge_entities`. If it is off, the history of all entities grows
+  to 365 days (about 26 GB). Deploy it like the data check, with the id
+  `recorder_retention`.
+- **Size:** about 9 GB after a year, measured on 2026-12-16 at 182 bytes per
+  state and about 102,000 kept states per day. The daily backups contain the
+  database, and the monthly repack needs its size again as free space. The
+  websocket command `recorder/database_usage` with `refresh: true` reports
+  the size per entity.
+
 ## Tariff
 
 Prices live in Home Assistant helpers, never in this repository. Three
