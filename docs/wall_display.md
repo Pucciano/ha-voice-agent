@@ -39,7 +39,7 @@ The living room, from top to bottom:
 | Licht · Wohnzimmer | Vitrine, Pendel, Stehlampe; "Alle N aus" turns off every counted light in the flat after a confirmation |
 | Fernsehen | The TV with its power (switch "Fernsehen", see `docs/tv_power.md`): "Aus · ohne Strom", "Standby", "Startet", "Fährt hoch" (the TV reports on without a picture after a cold start), "An" with the app and the power draw, "Schaltet aus"; the app shows only with a name from the Android TV Remote options, or "Startseite" for the launcher, never as a package id. A tap switches it on or off, a long press opens the media player |
 | Musik | Active Bluesound player, play controls, volume, room chips to join or leave the group |
-| Raumklima | Temperature, humidity and window state per room, with the time a window was opened |
+| Raumklima | Temperature, humidity and window state per room, with the time a window was opened; for a room with a thermostat a chip with flame and target, tap opens the thermostat (`docs/bathroom_heating.md`) |
 | Strom | Grid import today in kWh, its work price cost, hourly bars and the change against yesterday until the same full hour; the current power in the heading (amber from 3 kW). A tap opens the subview `strom` |
 | Geräte | Washing machine and dryer, while one of them runs or draws more than 5 W |
 
@@ -148,7 +148,7 @@ profile to "Schlafzimmer".
 ## Home Assistant prerequisites
 
 - HACS frontend cards: `button-card` (tested 7.0.1) and `kiosk-mode` (tested
-  14.2.1).
+  15.0.0; it needs Home Assistant 2026.10.1 or later).
 - kiosk-mode compares `users` with the **display name** of the HA user, not
   with the username. With the username, the header and sidebar stay visible.
 - Label `all_windows` on every window and door contact that counts as an
@@ -166,7 +166,11 @@ profile to "Schlafzimmer".
   instead of lamps. Give new group members this label too. The label also
   keeps lights that stay on out of the count and out of "Alle N aus": the
   two IKEA PAX wardrobe lights in the bedroom, which follow their own
-  sensors.
+  sensors. While a light with the label is off, the other lights of its
+  device do not count either: a WLED controller with several segments has a
+  master light, which gets the label, and its segments keep reporting on
+  after the master has turned the LEDs off. A device with several
+  independent lights therefore must not carry the label on one of them.
 - Template helper "Active media player" (Settings → Devices & services →
   Helpers → Template → Sensor). Its state template is
   `config/homeassistant/helpers/active_media_player.jinja`. The entity is
@@ -326,6 +330,7 @@ Shelly app; both are open to the whole network otherwise.
 | Volume follows a drag on the slider, but the speaker does not change | The Shelly app takes over horizontal swipes and cancels the touch, so no `change` event fires; the slider therefore also sends on `touchend` and `touchcancel` |
 | "Vorhersage wird geladen …" | The daily forecast arrives through a websocket subscription; it shows within a minute. If it stays, check that `weather.dwd` exists and has a forecast |
 | Summary counts too many lights | A group member lacks the label `light_count_exclude` |
+| Summary counts too few lights | A light with the label `light_count_exclude` is off and shares its device with a light that is on |
 | Music card controls the wrong speaker | Check `sensor.active_media_player` in the developer tools |
 | A room is missing in the climate section | The area lacks the label `wall_display_climate` or a temperature sensor in its settings |
 | Geräte section disappears while the machine runs | The running flag is off; check the two laundry automations and `input_boolean.washer_running` |

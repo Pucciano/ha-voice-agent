@@ -15,7 +15,7 @@ name: aivi-ble-proxy
 
 services:
   ble-proxy:
-    image: aivi/ble-proxy:0.1.0
+    image: aivi/ble-proxy:0.1.1
     pull_policy: never
     restart: unless-stopped
     # Forwards signals to the entrypoint, which runs three processes.

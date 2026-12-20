@@ -46,7 +46,7 @@ class Home:
             "zone.home": "2",
             "input_number.window_alert_delta": "2.0",
             "input_number.window_alert_delay": "5.0",
-            "sensor.living_room_climate_temperatur": "20.0",
+            "sensor.living_room_climate_temperature": "20.0",
             SATELLITE: "idle",
             **overrides,
         }
@@ -82,17 +82,19 @@ class Home:
         env.filters["int"] = lambda v, d=0: int(float(v)) if is_number(v) else d
         env.tests["match"] = lambda v, pattern: re.match(pattern, v) is not None
         env.tests["has_value"] = lambda e: self.states(e) not in ("unknown", "unavailable")
+        env.tests["is_state"] = lambda e, s: self.states(e) == s
         return env
 
     def __call__(self, entity):
         return self.states(entity)
 
 
-def run(name, home, trigger=None):
+def run(name, home, trigger=None, extra=None):
     """Render the variables, then return (variables, conditions met)."""
     config = automation(name)
     env = home.environment()
     scope = {"trigger": trigger or SimpleNamespace()}
+    scope.update(extra or {})
     for key, value in config["variables"].items():
         scope[key] = native(env.from_string(value).render(scope).strip()) if isinstance(value, str) else value
     met = all(env.from_string(c["value_template"]).render(scope).strip() == "True"
@@ -125,7 +127,7 @@ def test_colder_outside_announces_window_and_temperatures():
 
 @pytest.mark.parametrize("indoor, met", [("18.0", True), ("17.9", False), ("12.0", False)])
 def test_delta_is_inclusive(indoor, met):
-    assert announce(Home(**{"sensor.living_room_climate_temperatur": indoor}))[1] is met
+    assert announce(Home(**{"sensor.living_room_climate_temperature": indoor}))[1] is met
 
 
 def test_delta_helper_is_used():
@@ -135,7 +137,16 @@ def test_delta_helper_is_used():
 
 @pytest.mark.parametrize("value", ["unknown", "unavailable", "nan"])
 def test_missing_room_temperature_says_nothing(value):
-    assert not announce(Home(**{"sensor.living_room_climate_temperatur": value}))[1]
+    assert not announce(Home(**{"sensor.living_room_climate_temperature": value}))[1]
+
+
+def test_outdoor_helper_comes_first_and_dwd_backs_it_up():
+    home = Home(**{"sensor.outdoor_temperature": "9.5"})
+    scope, met = announce(home)
+    assert met and scope["outdoor"] == 9.5
+    home.values["sensor.outdoor_temperature"] = "unavailable"
+    scope, met = announce(home)
+    assert met and scope["outdoor"] == 16.0
 
 
 def test_met_no_is_the_fallback_and_both_missing_say_nothing():
@@ -187,6 +198,91 @@ def test_leaving_lists_open_contacts_for_the_last_person():
 
 
 def test_leaving_ignores_the_temperature_and_closed_windows():
-    home = Home(**{LEFT: "on", "sensor.living_room_climate_temperatur": "10.0"})
+    home = Home(**{LEFT: "on", "sensor.living_room_climate_temperature": "10.0"})
     assert leave(home)[1]
     assert not leave(Home())[1]
+
+
+THERMOSTAT = "climate.bathroom_thermostat"
+BATH = "binary_sensor.bathroom_window_contact"
+SAVED = "input_text.window_heating_saved"
+
+
+def heating(home, trigger_id, contact=BATH):
+    return run("window_heating_off", home, SimpleNamespace(id=trigger_id, entity_id=contact))
+
+
+def heating_home(**overrides):
+    home = Home(**{THERMOSTAT: "heat", SAVED: "", **overrides})
+    home.attributes[(THERMOSTAT, "temperature")] = 21.5
+    return home
+
+
+def test_heating_trigger_lists_the_contacts_of_rooms_with_a_thermostat():
+    config = automation("window_heating_off")
+    table = {c for r in config["variables"]["rooms"].values() if "climate" in r for c in r["contacts"]}
+    for trigger in config["triggers"][:2]:
+        assert set(trigger["entity_id"]) == table
+    assert config["variables"]["rooms"] == automation("window_alert_announcement")["variables"]["rooms"]
+
+
+@pytest.mark.parametrize("mode", ["heat", "auto"])
+def test_opening_switches_a_heating_room_off_and_saves_its_mode(mode):
+    scope, met = heating(heating_home(**{THERMOSTAT: mode, BATH: "on"}), "opened")
+    assert met
+    assert scope["switch_off"] == [THERMOSTAT]
+    assert scope["new_saved"] == f"{THERMOSTAT}:{mode}:21.5"
+
+
+@pytest.mark.parametrize("state", ["off", "unavailable", "unknown"])
+def test_opening_leaves_a_thermostat_that_does_not_heat(state):
+    assert not heating(heating_home(**{THERMOSTAT: state, BATH: "on"}), "opened")[1]
+
+
+def test_opening_a_room_without_thermostat_does_nothing():
+    assert not heating(heating_home(**{LEFT: "on"}), "opened", LEFT)[1]
+
+
+def test_opening_does_not_overwrite_a_saved_mode():
+    home = heating_home(**{THERMOSTAT: "heat", SAVED: f"{THERMOSTAT}:auto:None"})
+    assert not heating(home, "opened")[1]
+
+
+def test_closing_restores_the_saved_mode_and_clears_it():
+    home = heating_home(**{THERMOSTAT: "off", "automation.bathroom_heating_apply": "off", SAVED: f"{THERMOSTAT}:heat:21.5 climate.other:auto:None"})
+    scope, met = heating(home, "closed")
+    assert met
+    assert scope["resume"] == [THERMOSTAT]
+    assert scope["saved"][THERMOSTAT] == {"mode": "heat", "temperature": "21.5"}
+    assert scope["new_saved"] == "climate.other:auto:None"
+
+
+def test_closing_keeps_the_heating_off_while_another_contact_is_open():
+    home = heating_home(**{THERMOSTAT: "off", SAVED: f"{THERMOSTAT}:heat:21.5", BATH: "on"})
+    assert not heating(home, "closed")[1]
+
+
+def test_closing_after_a_manual_switch_on_only_drops_the_entry():
+    home = heating_home(**{THERMOSTAT: "heat", SAVED: f"{THERMOSTAT}:auto:None"})
+    scope, met = heating(home, "closed")
+    assert met and scope["resume"] == [] and scope["new_saved"] == ""
+
+
+def test_room_with_its_own_restore_is_only_released():
+    home = heating_home(**{THERMOSTAT: "off", SAVED: f"{THERMOSTAT}:heat:21.5",
+                           "automation.bathroom_heating_apply": "on"})
+    scope, met = heating(home, "closed")
+    assert met and scope["release"] == [THERMOSTAT] and scope["resume"] == []
+    assert scope["new_saved"] == ""
+
+
+def test_unavailable_thermostat_keeps_its_entry_and_restart_restores():
+    home = heating_home(**{THERMOSTAT: "unavailable", SAVED: f"{THERMOSTAT}:auto:None"})
+    assert not heating(home, "closed")[1]
+    home.values[THERMOSTAT] = "off"
+    scope, met = run("window_heating_off", home, SimpleNamespace(id="closed"))
+    assert met and scope["resume"] == [THERMOSTAT]
+
+
+def test_unknown_saved_value_is_ignored():
+    assert heating(heating_home(**{SAVED: "unknown"}), "closed")[0]["saved"] == {}

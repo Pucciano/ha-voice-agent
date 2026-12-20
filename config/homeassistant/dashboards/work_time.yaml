@@ -1,0 +1,289 @@
+# Work time ("Arbeitszeit"): stays in the work zones of every person, read
+# from the person's Local Calendar. Storage-mode dashboard
+# `dashboard-work-time`, built from this file and the shared templates in
+# wall_display_templates.yaml by scripts/wall_display_deploy.py, so palette,
+# fonts, header and sections follow the wall displays. Setup and
+# prerequisites: docs/presence_zones.md and docs/wall_display.md.
+#
+# Persons are found at runtime: every person.<id> with a calendar
+# calendar.<id>_work_time gets a slot, in the order of their entity ids. The
+# work zones of a person carry the label work_<id>. No names, places or
+# entity ids of persons are stored in this file.
+
+title: Arbeitszeit
+
+button_card_templates:
+  # Room settings for the shared templates (no climate section here).
+  wd_room:
+    variables:
+      home_area: living_room
+
+  # ------------------------------------------------------------- work time --
+  # `store` installs one data manager per page in window.wdWork. It loads the
+  # calendar events of the current and the four previous weeks over the REST
+  # API, caches them per calendar and redraws every registered card when an
+  # answer arrives. A cache entry is renewed when the person changes state,
+  # 150 s after that (the automation writes the event 2 min after leaving),
+  # and otherwise every 5 minutes. The pure functions between the work-lib
+  # markers are tested by tests/wall_display/test_work_time_logic.py.
+  wd_work_base:
+    template: wd_base
+    variables:
+      weeks_back: 4
+      store:
+        force_eval: true
+        value: |
+          [[[
+            // work-lib:begin
+            const lib = (() => {
+              const MIN = 60000;
+              const startOfDay = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+              const addDays = (t, n) => {
+                const d = new Date(t); d.setDate(d.getDate() + n); d.setHours(0, 0, 0, 0); return d.getTime();
+              };
+              const startOfWeek = (t) => addDays(startOfDay(t), -((new Date(t).getDay() + 6) % 7));
+              // ISO 8601 week number of the week that holds t.
+              const isoWeek = (t) => {
+                const d = new Date(startOfDay(t));
+                d.setDate(d.getDate() + 3 - ((d.getDay() + 6) % 7));
+                const jan4 = new Date(d.getFullYear(), 0, 4);
+                return 1 + Math.round(((d - jan4) / 86400000 - 3 + ((jan4.getDay() + 6) % 7)) / 7);
+              };
+
+              // Calendar events -> stays { start, end, place, open } in ms,
+              // sorted by start; events without a valid time span are dropped.
+              const stays = (events) => (events || [])
+                .map((e) => ({
+                  start: Date.parse(e.start?.dateTime ?? e.start?.date),
+                  end: Date.parse(e.end?.dateTime ?? e.end?.date),
+                  place: e.summary || '',
+                  open: false,
+                }))
+                .filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.end > s.start)
+                .sort((a, b) => a.start - b.start);
+
+              // Time of all stays inside [a, b); a stay over midnight counts
+              // for both days.
+              const total = (list, a, b) => list.reduce(
+                (sum, s) => sum + Math.max(0, Math.min(s.end, b) - Math.max(s.start, a)), 0);
+
+              // Monday to Sunday of the week that holds now; ms is null for a
+              // day that has not started.
+              const week = (list, now) => {
+                const w0 = startOfWeek(now);
+                return Array.from({ length: 7 }, (_, i) => {
+                  const a = addDays(w0, i); const b = addDays(w0, i + 1);
+                  return { start: a, ms: a > now ? null : total(list, a, Math.min(b, now)),
+                    today: a <= now && now < b };
+                });
+              };
+
+              // The n weeks before the current one, latest first.
+              const weeks = (list, now, n) => Array.from({ length: n }, (_, i) => {
+                const a = addDays(startOfWeek(now), -7 * (i + 1));
+                return { start: a, week: isoWeek(a), ms: total(list, a, addDays(a, 7)) };
+              });
+
+              const pad = (n) => String(n).padStart(2, '0');
+              const fmt = {
+                // "7:05 h"
+                hm: (ms) => {
+                  const m = Math.round(Math.max(ms, 0) / MIN);
+                  return `${Math.floor(m / 60)}:${pad(m % 60)} h`;
+                },
+                clock: (t) => { const d = new Date(t); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; },
+                // "Mo"
+                weekday: (t) => ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][new Date(t).getDay()],
+                // "Mo 09.11."
+                day: (t) => { const d = new Date(t); return `${fmt.weekday(t)} ${pad(d.getDate())}.${pad(d.getMonth() + 1)}.`; },
+              };
+              return { startOfDay, addDays, startOfWeek, isoWeek, stays, total, week, weeks, fmt };
+            })();
+            // work-lib:end
+            const version = Object.values(lib).map(String).join('');
+            let s = window.wdWork;
+            if (!s || s.version !== version) {
+              s = { version, lib, cache: new Map(), cards: s?.cards || new Set() };
+              s.redraw = () => s.cards.forEach((c) => {
+                if (c?.isConnected) c.requestUpdate?.('_config'); else s.cards.delete(c);
+              });
+              // key: last_changed of the person; changed holds it in ms.
+              s.load = (cal, key, changed, from) => {
+                const now = Date.now();
+                const c = s.cache.get(cal);
+                if (c?.loading || !s.hass?.callApi) return;
+                const settle = changed + 150000;
+                const due = !c || c.key !== key || now - c.at > 300000 || (c.at < settle && now >= settle);
+                if (!due) return;
+                s.cache.set(cal, { ...c, loading: true });
+                const end = s.lib.addDays(now, 1);
+                const query = `start=${encodeURIComponent(new Date(from).toISOString())}`
+                  + `&end=${encodeURIComponent(new Date(end).toISOString())}`;
+                s.hass.callApi('GET', `calendars/${cal}?${query}`)
+                  .then((events) => s.cache.set(cal, { at: Date.now(), key, stays: s.lib.stays(events) }))
+                  .catch(() => s.cache.set(cal, { ...c, at: Date.now(), key, loading: false, failed: true }))
+                  .finally(() => s.redraw());
+              };
+              window.wdWork = s;
+            }
+            s.hass = hass;
+            if (this) s.cards.add(this);
+            return s;
+          ]]]
+
+  # One person: section heading with the name and the current state, below it
+  # the card with today, this week by day, the previous weeks and the latest
+  # stays. variables.slot: position among the persons with a work calendar;
+  # an empty slot is hidden.
+  wd_work_person:
+    template:
+      - wd_section
+      - wd_work_base
+    triggers_update: all
+    variables:
+      icon: mdi:briefcase-outline
+      pid: |
+        [[[
+          const ids = Object.keys(states).filter((id) => id.startsWith('person.')).sort()
+            .map((id) => id.slice(7)).filter((p) => states[`calendar.${p}_work_time`]);
+          return ids[variables.slot] ?? null;
+        ]]]
+      person: "[[[ return variables.pid ? states[`person.${variables.pid}`] : null; ]]]"
+      title: "[[[ return variables.person?.attributes?.friendly_name ?? ''; ]]]"
+      zones: |
+        [[[
+          const label = `work_${variables.pid}`;
+          return Object.keys(hass.entities)
+            .filter((id) => id.startsWith('zone.') && (hass.entities[id].labels || []).includes(label))
+            .map((id) => states[id]?.attributes?.friendly_name)
+            .filter((n) => n);
+        ]]]
+      # Stays from the calendar plus the running one; null while loading.
+      data: |
+        [[[
+          const p = variables.person;
+          if (!p) return null;
+          const s = variables.store; const now = Date.now();
+          const cal = `calendar.${variables.pid}_work_time`;
+          const changed = Date.parse(p.last_changed);
+          s.load(cal, p.last_changed, changed, s.lib.addDays(s.lib.startOfWeek(now), -7 * variables.weeks_back));
+          const c = s.cache.get(cal);
+          if (!c?.stays) return { failed: !!c?.failed };
+          const list = [...c.stays];
+          if (variables.zones.includes(p.state)) list.push({ start: changed, end: now, place: p.state, open: true });
+          return { list, stale: !!c.failed };
+        ]]]
+    styles:
+      card:
+        - display: "[[[ return variables.person ? 'block' : 'none'; ]]]"
+    custom_fields:
+      aside: |
+        [[[
+          const p = variables.person;
+          if (!p) return '';
+          const working = variables.zones.includes(p.state);
+          const text = working ? 'Bei der Arbeit'
+            : p.state === 'home' ? 'Zuhause' : p.state === 'not_home' ? 'Unterwegs'
+            : ['unknown', 'unavailable'].includes(p.state) ? 'Ort unbekannt' : p.state;
+          return `<span style="display:flex;align-items:center;height:28px;padding:0 12px;box-sizing:border-box;
+            border-radius:14px;font-size:12px;font-weight:700;white-space:nowrap;
+            background:${working ? 'var(--wd-ok-bg)' : 'var(--wd-accent-bg)'};
+            color:${working ? 'var(--wd-ok-ink)' : 'var(--wd-ink)'}">${text}</span>`;
+        ]]]
+      body: |
+        [[[
+          const d = variables.data;
+          if (!d) return '';
+          const lib = variables.store.lib; const f = lib.fmt; const now = Date.now();
+          const box = (inner) => `<div style="padding:14px 16px;box-sizing:border-box;border-radius:22px;
+            background:var(--wd-card);box-shadow:var(--wd-shadow);display:flex;flex-direction:column;gap:14px;
+            text-align:left">${inner}</div>`;
+          const muted = 'font-size:12px;line-height:16px;color:var(--wd-muted)';
+          if (!d.list) {
+            return box(`<span style="${muted}">${d.failed ? 'Kalender nicht abrufbar' : 'Arbeitszeiten werden geladen …'}</span>`);
+          }
+          const list = d.list;
+          const today = lib.total(list, lib.startOfDay(now), now);
+          const days = lib.week(list, now);
+          const weekMs = days.reduce((a, x) => a + (x.ms ?? 0), 0);
+          const open = list.find((x) => x.open);
+          const last = [...list].reverse().find((x) => !x.open);
+          let note = 'Noch kein Aufenthalt erfasst';
+          if (open) note = `${open.place} seit ${f.clock(open.start)}`;
+          else if (last) {
+            const when = lib.startOfDay(last.start) === lib.startOfDay(now) ? 'heute' : f.day(last.start);
+            note = `Zuletzt ${last.place} · ${when} ${f.clock(last.start)}–${f.clock(last.end)}`;
+          }
+          if (d.stale) note += ' · Kalender nicht abrufbar';
+          const big = `<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px">
+            <div style="display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-width:0">
+              <span style="display:flex;align-items:baseline;gap:6px">
+                <span style="font-family:var(--wd-display);font-size:40px;line-height:44px;letter-spacing:-0.02em;
+                  font-variant-numeric:tabular-nums">${f.hm(today).replace(' h', '')}</span>
+                <span style="font-size:15px;line-height:19px;font-weight:700">h heute</span></span>
+              <span style="${muted};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">${note}</span></div>
+            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:2px;padding-top:8px">
+              <span style="font-size:15px;line-height:19px;font-weight:700;font-variant-numeric:tabular-nums">${f.hm(weekMs)}</span>
+              <span style="${muted}">KW ${lib.isoWeek(now)}</span></div></div>`;
+          const max = Math.max(8 * 3600000, ...days.map((x) => x.ms ?? 0));
+          const bars = `<div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;align-items:end">
+            ${days.map((x) => {
+              const h = x.ms === null ? 0 : Math.round(64 * x.ms / max);
+              const color = x.today ? 'var(--wd-ink)' : 'var(--wd-muted)';
+              const value = x.ms ? f.hm(x.ms).replace(' h', '') : '';
+              return `<div style="display:flex;flex-direction:column;align-items:stretch;gap:4px">
+                <span style="font-size:10px;line-height:12px;height:12px;text-align:center;color:var(--wd-muted);
+                  font-variant-numeric:tabular-nums">${value}</span>
+                <div style="height:64px;display:flex;align-items:flex-end;border-radius:6px;background:var(--wd-track)">
+                  <div style="width:100%;height:${Math.max(h, x.ms ? 3 : 0)}px;border-radius:6px;background:${color};
+                    opacity:${x.today ? 1 : 0.55}"></div></div>
+                <span style="font-size:11px;line-height:14px;text-align:center;font-weight:${x.today ? 800 : 600};
+                  color:${x.today ? 'var(--wd-ink)' : 'var(--wd-muted)'}">${f.weekday(x.start)}</span></div>`;
+            }).join('')}</div>`;
+          const line = '<div style="height:1px;background:var(--wd-line)"></div>';
+          const head = (t) => `<span style="font-size:11px;line-height:14px;font-weight:800;letter-spacing:0.08em;
+            text-transform:uppercase;color:var(--wd-muted)">${t}</span>`;
+          const row = (left, mid, right) => `<div style="display:grid;grid-template-columns:auto minmax(0,1fr) auto;
+            column-gap:10px;align-items:baseline;font-size:13px;line-height:18px">
+            <span style="font-weight:700;white-space:nowrap">${left}</span>
+            <span style="color:var(--wd-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${mid}</span>
+            <span style="font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap">${right}</span></div>`;
+          const weeks = lib.weeks(list, now, variables.weeks_back).map((w) => row(`KW ${w.week}`,
+            `ab ${f.day(w.start)}`, w.ms ? f.hm(w.ms) : '–')).join('');
+          const recent = [...list].reverse().slice(0, 5).map((x) => row(f.day(x.start), x.place,
+            `${f.clock(x.start)}–${x.open ? 'jetzt' : f.clock(x.end)}`)).join('');
+          return box(`${big}${bars}${line}
+            <div style="display:flex;flex-direction:column;gap:6px">${head('Letzte Wochen')}${weeks}</div>${line}
+            <div style="display:flex;flex-direction:column;gap:6px">${head('Letzte Aufenthalte')}
+              ${recent || `<span style="${muted}">Noch kein Aufenthalt erfasst</span>`}</div>
+            <span style="${muted}">Aus dem Geofencing des Handys, auf wenige Minuten genau.</span>`);
+        ]]]
+
+views:
+  - title: Arbeitszeit
+    path: home
+    icon: mdi:briefcase-clock-outline
+    type: panel
+    theme: scandi_beige
+    cards:
+      - type: custom:button-card
+        template: wd_root
+        custom_fields:
+          main:
+            card:
+              type: vertical-stack
+              cards:
+                - type: custom:button-card
+                  template: wd_header
+                - type: custom:button-card
+                  template: wd_work_person
+                  variables:
+                    slot: 0
+          side:
+            card:
+              type: vertical-stack
+              cards:
+                - type: custom:button-card
+                  template: wd_work_person
+                  variables:
+                    slot: 1

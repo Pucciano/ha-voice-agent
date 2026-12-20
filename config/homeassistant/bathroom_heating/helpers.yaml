@@ -1,0 +1,58 @@
+# Helpers of the bathroom heating schedule (issue #34), in the shape of
+# configuration.yaml. In Home Assistant they are UI helpers (Settings ->
+# Devices & services -> Helpers), created through the websocket commands
+# `<domain>/create`; keep this copy and Home Assistant in sync. See
+# docs/bathroom_heating.md.
+#
+# A UI helper takes its entity id from the name it is created with, so each
+# one is created with its key as the name and renamed afterwards. None of
+# them has an `initial` value: that would replace the restored state after
+# every restart. The first values (21 / 17.5 °C, 05:30, 08:00, 22:00) are set
+# once after creating them.
+#
+# None of these entities is exposed to Assist.
+
+input_boolean:
+  # On: the bathroom heats to the comfort temperature, off: standby.
+  bathroom_heating_comfort:
+    name: Badheizung Komfort
+    icon: mdi:radiator
+
+input_number:
+  bathroom_heating_comfort_temperature:
+    name: Badheizung Komforttemperatur
+    min: 15
+    max: 26
+    step: 0.5
+    mode: box
+    unit_of_measurement: °C
+    icon: mdi:thermometer-chevron-up
+  bathroom_heating_standby_temperature:
+    name: Badheizung Standbytemperatur
+    min: 5
+    max: 22
+    step: 0.5
+    mode: box
+    unit_of_measurement: °C
+    icon: mdi:thermometer-chevron-down
+
+input_datetime:
+  # Comfort starts at this time on workdays of binary_sensor.arbeitstag
+  # (Workday integration: no weekends, no public holidays) ...
+  bathroom_heating_workday_start:
+    name: Badheizung Start Arbeitstag
+    has_date: false
+    has_time: true
+    icon: mdi:briefcase-clock-outline
+  # ... and at this time on all other days.
+  bathroom_heating_free_day_start:
+    name: Badheizung Start freier Tag
+    has_date: false
+    has_time: true
+    icon: mdi:calendar-weekend-outline
+  # Back to standby at this time, if nobody did it before.
+  bathroom_heating_night:
+    name: Badheizung Nachtabsenkung
+    has_date: false
+    has_time: true
+    icon: mdi:weather-night

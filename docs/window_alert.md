@@ -1,8 +1,9 @@
 # Window alert
 
-The heating often stays on while a window is open. The radiator thermostats
-are not in Home Assistant yet, so for now the voice assistant reminds us
-(issue #34). The configuration lives in `config/homeassistant/window_alert/`.
+The heating often stays on while a window is open (issue #34). In rooms
+with a smart radiator thermostat the heating is switched off as soon as a
+window opens; in every room the voice assistant reminds us after a few
+minutes. The configuration lives in `config/homeassistant/window_alert/`.
 
 ## Behaviour
 
@@ -25,9 +26,16 @@ condition does not hold at that moment (warm outside, nobody at home),
 nothing is said for this opening, even if it gets colder later. Closing and
 opening the window starts a new delay.
 
-- **Outdoor temperature:** the `temperature` attribute of `weather.dwd`
-  (measured DWD values), with `weather.forecast_zuhause` (met.no) as fallback.
-  If neither is a number, or the room sensor is unknown, nothing is said.
+- **Outdoor temperature:** the template helper `sensor.outdoor_temperature`
+  ("Außentemperatur", `config/homeassistant/helpers/outdoor_temperature.jinja`).
+  It uses the balcony sensor `sensor.balcony_climate_temperature` while that
+  has a number and reported within the last two hours, then the
+  `temperature` attribute of `weather.dwd` (measured DWD values), then
+  `weather.forecast_zuhause` (met.no). `sensor.outdoor_temperature_source`
+  ("Außentemperatur Quelle") shows which one is in use: Balkon, DWD, met.no
+  or keine. If the helper itself has no number, the announcement reads DWD
+  and met.no directly. If none is a number, or the room sensor is unknown,
+  nothing is said.
 - **Satellites:** every ESPHome media player whose entity id ends in
   `_aivi_satellit_audioausgang` and that has a state. A new satellite with
   that naming takes part without a change. Through the jack, "AIVI
@@ -41,7 +49,30 @@ a push notification on their iPhone, whatever the temperature:
 
 > **Fenster offen** — Noch offen: Wohnzimmerfenster links, Badfenster.
 
-The apartment door is not part of either automation.
+**Heating off (`window_heating_off`).** As soon as a contact of a room with
+a thermostat opens and that thermostat heats (any mode but `off`), its mode
+and target temperature are saved in `input_text.window_heating_saved` and it
+is switched to `off`. When all contacts of the room are closed again, the
+saved mode is restored: `heat` with the saved target temperature, otherwise
+the mode alone (`auto` follows the thermostat's weekly schedule). The entry
+is removed either way.
+
+- Opening a second window of the same room changes nothing; the first
+  saved mode stays.
+- If somebody switched the thermostat on by hand while the window was open,
+  closing it only drops the entry.
+- An unavailable thermostat keeps its entry; it is restored on the next
+  close of a contact in that room or at the next Home Assistant start.
+- The saved value survives a restart; the automation also runs the restore
+  check when Home Assistant starts, for windows closed while it was down.
+- A room with `restored_by` in the room table (the bathroom:
+  `automation.bathroom_heating_apply`, see `docs/bathroom_heating.md`) is
+  not restored from the saved mode while that automation is on; it sets the
+  room's current target itself, and only the entry is dropped.
+- It does not depend on the temperatures or on anybody being at home. The
+  announcement after the delay stays unchanged.
+
+The apartment door is not part of any of these automations.
 
 ## Rooms
 
@@ -50,15 +81,17 @@ place, its temperature sensor and its contacts with their spoken names. The
 trigger lists the same contacts; `tests/homeassistant/test_window_alert.py`
 checks that both agree.
 
-| Area | Contacts | Temperature |
-|---|---|---|
-| living_room | window left, center, right, balcony door | `sensor.living_room_climate_temperatur` |
-| child_room | window left, right | `sensor.kinderzimmer_child_room_climate_temperatur` |
-| bed_room | window left, right | `sensor.bed_room_climate_temperature` |
-| office | window | `sensor.timmerflotte_temp_hmd_sensor_temperatur` |
-| bathroom | window | `sensor.bathroom_climate_temperature` |
+| Area | Contacts | Temperature | Thermostat |
+|---|---|---|---|
+| living_room | window left, center, right, balcony door | `sensor.living_room_climate_temperature` | – |
+| child_room | window left, right | `sensor.child_room_climate_temperature` | – |
+| bed_room | window left, right | `sensor.bed_room_climate_temperature` | – |
+| office | window | `sensor.office_climate_temperature` | – |
+| bathroom | window | `sensor.bathroom_climate_temperature` | `climate.bathroom_thermostat` (Sonoff TRVZB via Zigbee2MQTT) |
 
-To add a contact, add it to the trigger and to its room. To add a person,
+To add a contact, add it to the trigger and to its room. To add a
+thermostat, set `climate` in its room and add the room's contacts to both
+state triggers of `window_heating_off`; the tests check both lists. To add a person,
 add a placeholder to `phones` in `window_alert_leaving` and the real ids to the local phones file.
 
 ## Entities
@@ -69,6 +102,8 @@ add a placeholder to `phones` in `window_alert_leaving` and the real ids to the 
 | `input_number.window_alert_delay` | Fensterhinweis Wartezeit | Minutes a window stays open before the announcement (1–30) |
 | `automation.window_alert_announcement` | Fensterhinweis Ansage | Announcement on the satellites |
 | `automation.window_alert_leaving` | Fensterhinweis beim Verlassen | Push notification when the last person leaves |
+| `input_text.window_heating_saved` | Fensterhinweis Heizung gespeichert | Thermostats switched off by the automation: `<climate>:<mode>:<temperature>`, space separated |
+| `automation.window_heating_off` | Fensterhinweis Heizung aus | Heating off while a window is open, restore afterwards |
 
 None of them is exposed to Assist. The delay is read when a window opens,
 so a change applies to the next opening.
@@ -78,9 +113,11 @@ so a change applies to the next opening.
 Home Assistant keeps helpers and automations in its own storage; the files
 in the repository are copies.
 
-- **Helpers:** websocket `input_number/create` with the key as the name and
-  the settings from `helpers.yaml`, then `input_number/update` with the
-  German name. Set the first values once: 2 and 5.
+- **Helpers:** websocket `input_number/create` (`input_text/create`) with
+  the key as the name and the settings from `helpers.yaml`, then
+  `input_number/update` (`input_text/update`) with the German name. Set the
+  first values of the numbers once: 2 and 5. The text helper starts empty
+  (`unknown` is read as empty).
 - **Automations:** `POST /api/config/automation/config/<id>` for each entry
   of `automation.yaml` (the YAML anchor of `rooms` is resolved when it is
   converted to JSON). Rename each entity to `automation.<id>` once.
@@ -107,13 +144,9 @@ in the repository are copies.
   `automation.window_alert_leaving`. The run does not read trigger data, so
   it sends the notification to whoever changed state last.
 
-## Later: radiator thermostats
-
-When the thermostats are in Home Assistant, each room in `rooms` gets its
-`climate` entity. A new automation then turns a room's heating off when one
-of its contacts has been open for a short time, and restores the previous
-mode when all of the room's contacts are closed. The announcement can stay
-as a reminder for rooms without a thermostat.
+- Heating: with the thermostat heating, open the window and check that it
+  goes `off` and the helper holds its mode; close it and check that the mode
+  comes back and the helper is empty.
 
 ## Live verification on 2026-11-07
 

@@ -1,0 +1,24 @@
+{#- State template of the UI helper "Außentemperatur" (Template → Sensor,
+    sensor.outdoor_temperature, unit °C, device class temperature, state
+    class measurement, exposed to Assist). The outdoor temperature with
+    fallbacks, highest priority first:
+    1. the balcony sensor sensor.balcony_climate_temperature (Zigbee, Tuya
+       TH02Z), while it has a number and reported within the last two hours;
+       it reports on change, so a longer silence means it is gone;
+    2. the measured DWD value (attribute temperature of weather.dwd);
+    3. met.no (attribute temperature of weather.forecast_zuhause).
+    No number anywhere gives none (unknown). The helper "Außentemperatur
+    Quelle" (outdoor_temperature_source.jinja) names the source in use. -#}
+{%- set s = states.sensor.balcony_climate_temperature -%}
+{%- set dwd = state_attr('weather.dwd', 'temperature') -%}
+{%- set met = state_attr('weather.forecast_zuhause', 'temperature') -%}
+{%- if s is not none and is_number(s.state) and now() - s.last_reported < timedelta(hours=2) -%}
+  {{ s.state | float }}
+{%- elif is_number(dwd) -%}
+  {{ dwd | float }}
+{%- elif is_number(met) -%}
+  {{ met | float }}
+{%- else -%}
+  {{ none }}
+{%- endif -%}
+

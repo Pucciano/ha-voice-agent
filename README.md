@@ -287,8 +287,11 @@ Further setup and operational guides live in the `docs/` directory:
   meter: unlocking the meter, the SML script, MQTT, the Tasmota
   integration, the energy dashboard and the data check automation.
 - `docs/window_alert.md` covers the window alert: the announcement on the
-  satellites when a window is open while it is colder outside, and the push
-  notification when the last person leaves.
+  satellites when a window is open while it is colder outside, the push
+  notification when the last person leaves, and the heating switched off
+  while a window is open.
+- `docs/bathroom_heating.md` covers the bathroom thermostat: the comfort and
+  standby schedule, the room sensor and the valve settings.
 - `docs/microphone_levels.md` reads the microphone level history of a
   satellite: noise floor, the rhythm of the room, clipping, and what the
   level says about a single wake word detection.

@@ -69,13 +69,22 @@ button_card_templates:
   wd_light_counter:
     variables:
       # Lights that are on, without group members and other parts of a lamp.
+      # A light is also skipped while an excluded light of the same device is
+      # off: the segments of a WLED controller keep reporting on after its
+      # master light has turned the LEDs off.
       counted_on: |
         [[[
-          return Object.keys(states).filter((id) =>
-            id.startsWith('light.')
-            && states[id].state === 'on'
-            && !(hass.entities[id]?.labels || []).includes('light_count_exclude')
-            && !hass.entities[id]?.hidden);
+          const excluded = (id) => (hass.entities[id]?.labels || []).includes('light_count_exclude');
+          const lights = Object.keys(states).filter((id) => id.startsWith('light.'));
+          const dark = new Set(lights
+            .filter((id) => excluded(id) && states[id].state === 'off')
+            .map((id) => hass.entities[id]?.device_id)
+            .filter((d) => d));
+          return lights.filter((id) =>
+            states[id].state === 'on'
+            && !excluded(id)
+            && !hass.entities[id]?.hidden
+            && !dark.has(hass.entities[id]?.device_id));
         ]]]
 
   wd_openings:
@@ -317,7 +326,7 @@ button_card_templates:
         binary_sensor.kitchen_dishwasher_leak_water_leak:
           where: bei der Spülmaschine
           place: Küche
-        binary_sensor.klippbok_water_leak_sensor_wasserleck:
+        binary_sensor.laundry_leak_water_leak:
           where: in der Waschküche
           place: Waschküche
       sensors: |
@@ -1070,7 +1079,8 @@ button_card_templates:
   # the label wall_display_climate and a temperature sensor in its area
   # settings, in the area order of Home Assistant with the display's own area
   # (home_area from the room file's wd_room) first. Openings are the contacts
-  # with the label all_windows in that area.
+  # with the label all_windows in that area; climate is the area's first
+  # climate entity (a radiator thermostat), if any.
   wd_climate_rooms:
     template: wd_room
     variables:
@@ -1098,6 +1108,8 @@ button_card_templates:
                 room: a.name,
                 temperature: a.temperature_entity_id,
                 humidity: a.humidity_entity_id,
+                climate: Object.keys(hass.entities)
+                  .find((id) => id.startsWith('climate.') && areaOf(id) === a.area_id),
                 openings,
                 closed_text: parts.length ? `${parts.join(' und ')} zu` : '',
               };
@@ -1184,8 +1196,10 @@ button_card_templates:
           variables:
             index: 7
 
-  # One room: temperature, humidity and the state of its windows and doors.
-  # variables: index (position in rooms, the first row has no divider).
+  # One room: temperature, humidity and the state of its windows and doors,
+  # and for a room with a thermostat its chip (wd_climate_heat) left of the
+  # temperature. variables: index (position in rooms, the first row has no
+  # divider).
   wd_climate_row:
     template:
       - wd_base
@@ -1206,8 +1220,8 @@ button_card_templates:
         - border-top: "[[[ return variables.index === 0 ? 'none' : '1px solid var(--wd-line)'; ]]]"
         - border-radius: 0
       grid:
-        - grid-template-areas: '"room temp hum" "note temp hum"'
-        - grid-template-columns: minmax(0, 1fr) auto 44px
+        - grid-template-areas: '"room heat temp hum" "note heat temp hum"'
+        - grid-template-columns: minmax(0, 1fr) auto auto 44px
         - column-gap: 10px
         - align-content: center
       custom_fields:
@@ -1222,6 +1236,8 @@ button_card_templates:
           - line-height: 16px
           - color: "[[[ return variables.open.length ? 'var(--wd-warn-ink)' : 'var(--wd-muted)'; ]]]"
           - font-weight: "[[[ return variables.open.length ? 700 : 500; ]]]"
+        heat:
+          - display: "[[[ return variables.slot?.climate ? 'block' : 'none'; ]]]"
         temp:
           - font-size: 16px
           - font-weight: 700
@@ -1242,11 +1258,60 @@ button_card_templates:
             <ha-icon icon="mdi:window-open-variant" style="--mdc-icon-size:13px;display:flex"></ha-icon>
             ${open.map((o) => o.label).join(', ')} offen · seit ${variables.since(first)}</span>`;
         ]]]
+      heat:
+        card:
+          type: custom:button-card
+          template: wd_climate_heat
+          entity: '[[[ return variables.slot?.climate; ]]]'
       temp: '[[[ return variables.fmt_temp(states[variables.slot?.temperature]?.state); ]]]'
       hum: |
         [[[
           const h = parseFloat(states[variables.slot?.humidity]?.state);
           return isNaN(h) ? '–' : `${Math.round(h)} %`;
+        ]]]
+
+  # Thermostat chip of a room row: a flame while the radiator heats, the
+  # target temperature next to it, "aus" while the thermostat is off (window
+  # open). A tap opens the thermostat. "Heats" is hvac_action heating, or,
+  # without hvac_action, mode heat with the target above the measured value.
+  wd_climate_heat:
+    template:
+      - wd_base
+      - wd_helpers
+    tap_action:
+      action: more-info
+    variables:
+      heating: |
+        [[[
+          const a = entity?.attributes || {};
+          if (a.hvac_action) return a.hvac_action === 'heating';
+          return entity?.state === 'heat' && Number(a.temperature) > Number(a.current_temperature);
+        ]]]
+    styles:
+      card:
+        - display: "[[[ return entity ? 'block' : 'none'; ]]]"
+        - cursor: pointer
+        - padding: 6px 10px
+        - border-radius: 16px
+        - background: "[[[ return variables.heating ? 'var(--wd-warn-bg)' : 'var(--wd-accent-bg)'; ]]]"
+      grid:
+        - grid-template-areas: '"chip"'
+      custom_fields:
+        chip:
+          - font-size: 13px
+          - line-height: 16px
+          - font-weight: 700
+          - font-variant-numeric: tabular-nums
+          - color: "[[[ return variables.heating ? 'var(--wd-warn-ink)' : 'var(--wd-muted)'; ]]]"
+    custom_fields:
+      chip: |
+        [[[
+          if (!entity || ['unknown', 'unavailable'].includes(entity.state)) return '–';
+          const off = entity.state === 'off';
+          const icon = off ? 'mdi:radiator-off' : variables.heating ? 'mdi:fire' : 'mdi:radiator';
+          const text = off ? 'aus' : variables.fmt_temp(entity.attributes.temperature);
+          return `<span style="display:flex;align-items:center;gap:3px">
+            <ha-icon icon="${icon}" style="--mdc-icon-size:15px;display:flex"></ha-icon>${text}</span>`;
         ]]]
 
   # ----------------------------------------------------------- appliances --

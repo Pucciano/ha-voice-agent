@@ -1,0 +1,15 @@
+{#- State template of the UI helper "Außentemperatur Quelle" (Template →
+    Sensor, sensor.outdoor_temperature_source, no unit, not exposed to
+    Assist): which source sensor.outdoor_temperature uses right now, "Balkon",
+    "DWD", "met.no" or "keine". Same rules as outdoor_temperature.jinja. -#}
+{%- set s = states.sensor.balcony_climate_temperature -%}
+{%- if s is not none and is_number(s.state) and now() - s.last_reported < timedelta(hours=2) -%}
+  Balkon
+{%- elif is_number(state_attr('weather.dwd', 'temperature')) -%}
+  DWD
+{%- elif is_number(state_attr('weather.forecast_zuhause', 'temperature')) -%}
+  met.no
+{%- else -%}
+  keine
+{%- endif -%}
+
