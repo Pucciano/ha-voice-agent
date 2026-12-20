@@ -147,7 +147,7 @@ profile to "Schlafzimmer".
 ## Home Assistant prerequisites
 
 - HACS frontend cards: `button-card` (tested 7.0.1) and `kiosk-mode` (tested
-  14.2.1).
+  15.0.0; it needs Home Assistant 2026.10.1 or later).
 - kiosk-mode compares `users` with the **display name** of the HA user, not
   with the username. With the username, the header and sidebar stay visible.
 - Label `all_windows` on every window and door contact that counts as an
