@@ -53,6 +53,26 @@ and leave times (`from_state.last_changed` and `to_state.last_changed`).
 The recorder keeps state history for 10 days only; the calendar is the durable
 record and can be exported as `.ics`.
 
+## Dashboard `dashboard-work-time` ("Arbeitszeit")
+
+A storage-mode dashboard built from
+`config/homeassistant/dashboards/work_time.yaml` and the shared wall display
+templates by `scripts/wall_display_deploy.py`, so it follows the wall display
+look. It has one card per person (two slots):
+
+- Persons are found at runtime: every `person.<id>` with a
+  `calendar.<id>_work_time` gets a slot, in the order of the entity ids. The
+  work zones are the zones labelled `work_<id>`. The file holds no names,
+  places or entity ids of persons.
+- Each card shows the current week, the last four weeks and the latest stays,
+  read from the calendar over the REST API, plus a running stay while the
+  person is in a work zone.
+- The cache is renewed when the person changes state, 150 s after that (the
+  automation writes the event 2 minutes after leaving), and otherwise every
+  5 minutes.
+- The pure date and sum functions are tested by
+  `tests/wall_display/test_work_time_logic.py` (`make wall-display-test`).
+
 ## Known limits
 
 - Times come from phone geofencing and can be off by a few minutes. They are a
