@@ -184,6 +184,19 @@ Console capture is **off by default** because the boot log can print the serial
 number. If you must record, `make x1-console LOG=1` writes a capture outside
 the repository and warns you; do not record the password-entry phase.
 
+**Using minicom directly** (instead of `make x1-console`):
+
+```bash
+ls -l /dev/cu.usbmodem*                         # find the STLINK VCP
+minicom -D /dev/cu.usbmodemXXXX -b 115200 -8
+```
+
+Serial settings: 115200 baud, 8 data bits, no parity, 1 stop bit, hardware
+and software flow control off (check with `minicom -s`). On this setup the
+minicom meta key is mapped to `ESC` instead of `Ctrl-A`, so the commands are
+`ESC X` (quit), `ESC O` (settings) and `ESC S` (send a file, e.g. YMODEM).
+With the default mapping, use `Ctrl-A` in place of `ESC`.
+
 ## 3. Derive the root password
 
 Ecovacs derives the root password deterministically from device identity
@@ -326,6 +339,38 @@ no real uplink — with the robot joining as a Wi-Fi station. The Mac is the
 gateway (`192.0.2.1`), the robot a client (`192.0.2.2`); both ping each other,
 the robot cannot reach `8.8.8.8`, so it is provably WAN-free. Use the robot's
 address as `ROBOT=` for the dump.
+
+**Rejoining the hotspot by hand.** The hotspot is persisted in the vendor
+store, so `wlan0` reconnects on boot (known issue 5 in
+[x1_omni_known_issues.md](x1_omni_known_issues.md)). If the robot still comes
+up without the network, join it from the UART root shell. `<hotspot-ssid>` and
+`<hotspot-psk>` are the values of the Mac hotspot, kept outside this
+repository:
+
+```text
+wpa_cli -i wlan0
+> add_network                         # returns the network id, usually 0
+> set_network 0 ssid "<hotspot-ssid>"
+> set_network 0 psk "<hotspot-psk>"
+> set_network 0 key_mgmt WPA-PSK
+> select_network 0
+> status                              # expect wpa_state=COMPLETED, ip_address=192.0.2.2
+> quit
+```
+
+Check the link from both sides:
+
+```bash
+# on the robot
+ip -4 addr show wlan0
+ping -c 3 192.0.2.1
+# on the Mac
+ifconfig bridge100
+ping -c 3 192.0.2.2
+```
+
+If macOS has turned Internet Sharing off in the meantime, turn the hotspot on
+again first.
 
 ## 7. Verified logical firmware backups
 
