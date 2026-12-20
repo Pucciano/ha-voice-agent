@@ -17,7 +17,10 @@
 #   sensor.x1_omni_last_clean_mop, sensor.x1_omni_last_clean_vacuum_only,
 #   binary_sensor.x1_omni_mop_attached,
 #   image.x1_omni_map, sensor.x1_omni_rooms, sensor.x1_omni_map_geometry,
-#   sensor.x1_omni_map_edit (the last four through custom:x1-map-card).
+#   sensor.x1_omni_map_edit (the last four through custom:x1-map-card),
+#   camera.x1_omni_camera, switch.x1_omni_camera
+#   (the switch needs the ecovacs-local backend's "live view secret" and the
+#   viewer's control listener, see docs/vacuum_dashboard.md).
 
 title: Saugroboter
 
@@ -554,6 +557,63 @@ button_card_templates:
           variables:
             action: home
 
+  # ------------------------------------------------------------- camera --
+  # One small square icon button that toggles the live view
+  # (switch.x1_omni_camera); lit while the robot streams.
+  wd_vacuum_camera_toggle:
+    template: wd_base
+    show_name: false
+    show_icon: true
+    entity: switch.x1_omni_camera
+    icon: "[[[ return entity && entity.state === 'on' ? 'mdi:cctv' : 'mdi:cctv-off'; ]]]"
+    tap_action:
+      action: toggle
+    styles:
+      card:
+        - width: 40px
+        - height: 40px
+        - box-sizing: border-box
+        - border-radius: 12px
+        - display: flex
+        - align-items: center
+        - justify-content: center
+        - cursor: pointer
+        - background: >-
+            [[[ return entity && entity.state === 'on'
+              ? 'var(--wd-tile-on)' : 'var(--wd-tile-off)'; ]]]
+        - box-shadow: >-
+            [[[ return entity && entity.state === 'on'
+              ? 'var(--wd-tile-on-shadow)' : 'none'; ]]]
+        - border: 1px solid var(--wd-line)
+        - opacity: "[[[ return !entity || entity.state === 'unavailable' ? 0.4 : 1; ]]]"
+
+  # Shown in the Kamera section while the switch is off.
+  wd_vacuum_camera_placeholder:
+    template: wd_base
+    show_name: true
+    show_icon: true
+    entity: switch.x1_omni_camera
+    icon: mdi:cctv-off
+    name: >-
+      [[[ return entity && entity.state === 'unavailable'
+        ? 'Kamera nicht erreichbar' : 'Kamera aus – oben rechts einschalten'; ]]]
+    tap_action:
+      action: none
+    styles:
+      card:
+        - height: 120px
+        - display: flex
+        - flex-direction: column
+        - align-items: center
+        - justify-content: center
+        - gap: 6px
+      icon:
+        - width: 28px
+        - color: var(--wd-muted)
+      name:
+        - font-size: 13px
+        - color: var(--wd-muted)
+
   # ------------------------------------------------------------- fan speed --
   # A chip that sets the fan speed to variables.value. The numbers are the
   # raw values of the backend; their names are not verified, so only numbers
@@ -806,6 +866,42 @@ views:
                       card:
                         type: custom:x1-map-card
                         title: false
+                - type: custom:button-card
+                  template: wd_section
+                  variables:
+                    icon: mdi:cctv
+                    title: Kamera
+                  custom_fields:
+                    aside:
+                      card:
+                        type: custom:button-card
+                        template: wd_vacuum_camera_toggle
+                    # The live card is only mounted while the switch is on (= frames
+                    # arrive): opened earlier, it gets a 404 from the empty RTSP
+                    # source and does not retry once the stream starts.
+                    body:
+                      card:
+                        type: vertical-stack
+                        cards:
+                          - type: conditional
+                            conditions:
+                              - condition: state
+                                entity: switch.x1_omni_camera
+                                state: "on"
+                            card:
+                              type: picture-entity
+                              entity: camera.x1_omni_camera
+                              camera_view: live
+                              show_name: false
+                              show_state: false
+                          - type: conditional
+                            conditions:
+                              - condition: state
+                                entity: switch.x1_omni_camera
+                                state_not: "on"
+                            card:
+                              type: custom:button-card
+                              template: wd_vacuum_camera_placeholder
                 # Only while the robot reports rooms.
                 - type: conditional
                   conditions:

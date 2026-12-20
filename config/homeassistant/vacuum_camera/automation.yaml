@@ -1,0 +1,49 @@
+# Home Assistant automation: keep camera.x1_omni_camera usable across camera
+# on/off cycles. It is deployed through the automation config API under its
+# id; keep this copy and Home Assistant in sync. See docs/vacuum_dashboard.md.
+#
+# Home Assistant marks a camera unavailable as soon as its stream worker fails
+# once, and only a later successful stream start clears that. The source
+# (rtsp://<jetson>:8554/x1, go2rtc) exists only while the robot streams, so
+# every "off" fails the worker (timeout, then 404) and the next "on" would find
+# the camera unavailable; the live card does not start a stream for an
+# unavailable entity, so it would stay there. Reloading the generic camera
+# entry gives it a fresh, never-started stream.
+id: x1_omni_camera_stream_reset
+alias: Saugroboter-Kamera zurücksetzen
+description: Lädt die Saugroboter-Kamera nach dem Ausschalten der Übertragung neu, damit ihr Live-Bild beim nächsten Einschalten wieder verfügbar ist.
+mode: queued
+max: 4
+triggers:
+  # After "off", once the source is gone and the worker has failed.
+  - trigger: state
+    entity_id: switch.x1_omni_camera
+    from: "on"
+    to: "off"
+    for: "00:00:10"
+    id: "off"
+  # Safety net: "on" while the camera is still unavailable (for example the
+  # camera dialog was opened while the stream was off).
+  - trigger: state
+    entity_id: switch.x1_omni_camera
+    to: "on"
+    id: "on"
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: "off"
+        sequence:
+          - action: homeassistant.reload_config_entry
+            target:
+              entity_id: camera.x1_omni_camera
+      - conditions:
+          - condition: trigger
+            id: "on"
+          - condition: state
+            entity_id: camera.x1_omni_camera
+            state: unavailable
+        sequence:
+          - action: homeassistant.reload_config_entry
+            target:
+              entity_id: camera.x1_omni_camera
