@@ -13,6 +13,7 @@
 #   vacuum.x1_omni, sensor.x1_omni_status, sensor.x1_omni_battery,
 #   binary_sensor.x1_omni_charging, binary_sensor.x1_omni_connected,
 #   sensor.x1_omni_station, sensor.x1_omni_error, select.x1_omni_water_level,
+#   select.x1_omni_mop_mode,
 #   sensor.x1_omni_last_clean_area, sensor.x1_omni_last_clean_duration,
 #   sensor.x1_omni_last_clean_mop, sensor.x1_omni_last_clean_vacuum_only,
 #   binary_sensor.x1_omni_mop_attached,
@@ -617,17 +618,18 @@ button_card_templates:
         - color: var(--wd-muted)
 
   # ------------------------------------------------------------- fan speed --
-  # A chip that sets the fan speed to variables.value. The numbers are the
-  # raw values of the backend; their names are not verified, so only numbers
-  # are shown. The card's entity is the vacuum.
+  # A chip that sets the fan speed to variables.value (the HA fan_speed label,
+  # verified from the vendor app clean_speed_v1 module: Leise=1000, Standard=0,
+  # Stark=1, Max=2). The card's entity is the vacuum; fan_speed_list carries the
+  # same labels, so the value round-trips through vacuum.set_fan_speed.
   wd_vacuum_speed:
     template:
       - wd_alarm_chip
       - wd_vacuum_helpers
     entity: vacuum.x1_omni
-    name: "[[[ return `Stufe ${variables.value}`; ]]]"
+    name: "[[[ return variables.value; ]]]"
     variables:
-      is_on: "[[[ return String(entity?.attributes?.fan_speed) === String(variables.value); ]]]"
+      is_on: "[[[ return entity?.attributes?.fan_speed === variables.value; ]]]"
       dim: "[[[ return variables.vacuum_mode === 'offline'; ]]]"
     tap_action: |
       [[[
@@ -635,7 +637,7 @@ button_card_templates:
         return {
           action: 'perform-action', perform_action: 'vacuum.set_fan_speed',
           target: { entity_id: 'vacuum.x1_omni' },
-          data: { fan_speed: String(variables.value) },
+          data: { fan_speed: variables.value },
         };
       ]]]
 
@@ -662,25 +664,25 @@ button_card_templates:
           type: custom:button-card
           template: wd_vacuum_speed
           variables:
-            value: 0
+            value: Leise
       c1:
         card:
           type: custom:button-card
           template: wd_vacuum_speed
           variables:
-            value: 1
+            value: Standard
       c2:
         card:
           type: custom:button-card
           template: wd_vacuum_speed
           variables:
-            value: 2
+            value: Stark
       c3:
         card:
           type: custom:button-card
           template: wd_vacuum_speed
           variables:
-            value: 1000
+            value: Max
 
   # Water level chip: select.x1_omni_water_level (Niedrig/Mittel/Hoch).
   wd_vacuum_water:
@@ -737,6 +739,53 @@ button_card_templates:
           variables:
             value: Hoch
 
+  # Mop scrub chip: select.x1_omni_mop_mode (Standard/Tief, setWaterInfo.sweepType 1/2).
+  wd_vacuum_mop:
+    template:
+      - wd_alarm_chip
+      - wd_vacuum_helpers
+    entity: select.x1_omni_mop_mode
+    name: "[[[ return variables.value; ]]]"
+    variables:
+      is_on: "[[[ return entity?.state === variables.value; ]]]"
+      dim: "[[[ return variables.vacuum_mode === 'offline' || !entity || entity.state === 'unavailable'; ]]]"
+    tap_action: |
+      [[[
+        if (variables.vacuum_mode === 'offline' || !entity || entity.state === 'unavailable') return { action: 'none' };
+        return {
+          action: 'perform-action', perform_action: 'select.select_option',
+          target: { entity_id: 'select.x1_omni_mop_mode' },
+          data: { option: variables.value },
+        };
+      ]]]
+
+  wd_vacuum_mops:
+    template: wd_base
+    styles:
+      grid:
+        - grid-template-areas: '"c0 c1"'
+        - grid-template-columns: repeat(2, minmax(0, 1fr))
+        - grid-template-rows: 36px
+        - column-gap: 6px
+      custom_fields:
+        c0:
+          - justify-self: stretch
+        c1:
+          - justify-self: stretch
+    custom_fields:
+      c0:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_mop
+          variables:
+            value: Standard
+      c1:
+        card:
+          type: custom:button-card
+          template: wd_vacuum_mop
+          variables:
+            value: Tief
+
   # ------------------------------------------------------- facts / sections --
   # A card with label/value rows. variables.rows is a list of
   # { label, entity, unit, digits, text, ago, states } read from the states;
@@ -749,6 +798,7 @@ button_card_templates:
     triggers_update:
       - sensor.x1_omni_station
       - select.x1_omni_water_level
+      - select.x1_omni_mop_mode
       - sensor.x1_omni_last_clean_area
       - sensor.x1_omni_last_clean_duration
       - sensor.x1_omni_last_clean_mop
@@ -951,6 +1001,16 @@ views:
                       card:
                         type: custom:button-card
                         template: wd_vacuum_waters
+                - type: custom:button-card
+                  template: wd_section
+                  variables:
+                    icon: mdi:broom
+                    title: Wischmodus
+                  custom_fields:
+                    body:
+                      card:
+                        type: custom:button-card
+                        template: wd_vacuum_mops
                 # List and editor of the schedules stored on the robot: the
                 # x1-schedule-card resource (docs/vacuum_dashboard.md).
                 - type: custom:button-card
@@ -1009,6 +1069,9 @@ views:
                               text: true
                             - label: Wassermenge
                               entity: select.x1_omni_water_level
+                              text: true
+                            - label: Wischmodus
+                              entity: select.x1_omni_mop_mode
                               text: true
                             - label: Wischmopps
                               entity: binary_sensor.x1_omni_mop_attached
