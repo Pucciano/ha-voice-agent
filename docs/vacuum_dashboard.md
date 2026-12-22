@@ -65,6 +65,7 @@ more shows two.
 | Steuerung | Four tiles: Start (Fortsetzen while paused), Pause, Stopp, Zur Station. A tile is dimmed and does nothing when the action does not fit the state (Pause only while cleaning, Stopp while cleaning, paused or returning, Zur Station unless docked or already returning). Stopp and Zur Station ask for confirmation |
 | Saugstufe | Four chips "Stufe 0", "Stufe 1", "Stufe 2", "Stufe 1000"; the current `fan_speed` is highlighted, a tap calls `vacuum.set_fan_speed`. Only numbers are shown because the names of the levels are not verified |
 | Wassermenge | Three chips "Niedrig", "Mittel", "Hoch"; the current option of `select.x1_omni_water_level` is highlighted, a tap calls `select.select_option`. Dimmed while the robot is offline or the select is unavailable |
+| Zeitpläne | `custom:x1-schedule-card` (see "Schedule card" below): the schedules stored on the robot, with a switch each and an editor, and the do-not-disturb window |
 | Fehler | Error code, shown only while `sensor.x1_omni_error` is not 0, `unavailable` or `unknown`. A tap opens the sensor details |
 | Station | Station state, the current water amount (`select.x1_omni_water_level`) and "Wischmopps" (`angelegt` / `abgenommen` from `binary_sensor.x1_omni_mop_attached`) |
 | Letzte Reinigung | When the last run with vacuum and mop and the last run with vacuum only ended ("heute 09:41", "gestern 18:05", weekday within a week, else the date), then area in m² and duration in min of the last run |
@@ -140,6 +141,38 @@ JavaScript module) and bump `v` on every update so browsers reload it:
 
 Kiosk browsers on the wall displays may block a resource on another host,
 so serve the card from Home Assistant, not from a development machine.
+
+## Schedule card
+
+`config/homeassistant/www/x1-schedule-card/x1-schedule-card.js` lists and edits
+the cleaning schedules. They are stored on the robot, which runs them itself;
+Home Assistant is only needed to change them. The card has no dependencies and
+follows the same rules as the map card (pointer events only, `--wd-*` palette).
+
+- List: time, weekdays, rooms and settings, a switch per schedule. A tap on
+  the text opens the editor.
+- Editor: time (tap = one step, hold = fast), weekdays (none = runs once and
+  is then switched off), whole home or chosen rooms, and the settings:
+  - "Aktuelle": whatever is set on the robot when the schedule starts.
+  - "Eigene": suction, water and passes for this schedule only, per room or
+    for all rooms at once.
+- Saving shows "Zeitplan gespeichert" only after the backend has read the
+  schedule back from the robot.
+- While do-not-disturb is on, the robot skips every schedule inside that
+  window. The card warns about such schedules. "Nicht stören" below the list
+  has a switch; a tap on its text sets start and end. The window may cross
+  midnight.
+- Merging or dividing rooms and deleting the map removes all schedules.
+
+It reads `sensor.x1_omni_schedules` (state = number of active schedules,
+attributes `schedules` and `dnd`), `sensor.x1_omni_schedule_edit` (outcome of
+the last request) and `sensor.x1_omni_rooms`, and publishes to
+`ecovacs-local/x1-omni/command/schedule`. All names can be changed with
+`schedules_entity`, `edit_entity`, `rooms_entity`, `vacuum_entity`,
+`water_entity` and `topic`.
+
+Install it like the map card, with `x1-schedule-card` in place of
+`x1-map-card` in the paths and the resource URL.
 
 ## Last cleaning runs
 
@@ -221,6 +254,10 @@ devices.
 | "Nicht erreichbar" in the status card | `vacuum.x1_omni` is unavailable or missing; check the MQTT discovery and the backend |
 | Pill "Getrennt" | The robot is not connected to the local backend; `binary_sensor.x1_omni_connected` is off |
 | "Konfigurationsfehler" in the Karte section | The card resource did not load: check the resource URL and that `/local/x1-map-card/x1-map-card.js` answers 200 |
+| "Konfigurationsfehler" in the Zeitpläne section | The resource `/local/x1-schedule-card/x1-schedule-card.js` did not load |
+| Saving a schedule shows "Keine Antwort vom Roboter" | The bridge is down |
+| Saving a schedule shows "Fehler: ..." with a timeout | The broker ACL lacks the schedule commands (`getSched_V2`, `setSched_V2`, `getScene`, `setScene`, `getBlock`, `setBlock`) |
+| A schedule did not start | It lies in the do-not-disturb window, the battery was low, the robot was busy, or the map changed |
 | "Kartendaten nicht verfügbar" | `sensor.x1_omni_map_geometry` is unavailable or empty; check the ha-bridge of the local backend |
 | An edit shows "Keine Antwort vom Roboter" | No `sensor.x1_omni_map_edit` update within 30 s: the bridge is down or the broker ACL lacks `setMapSet_V2` |
 | No room chips or labels | `sensor.x1_omni_rooms` is unavailable, has 0 rooms or lacks the `rooms`, `width` or `height` attributes |
