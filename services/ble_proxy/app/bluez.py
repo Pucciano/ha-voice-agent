@@ -70,6 +70,10 @@ GATT_TIMEOUT = 30.0
 SCANNER_RETRY = 10.0
 # A running scanner that hears nothing for this long is started again.
 SCANNER_SILENCE = 120.0
+# Restarts in a row that bring no advertisement before the proxy gives up.
+# A wedged controller still answers commands, so restarting discovery does
+# not help; a fresh bluetoothd (the container restart) does.
+SCANNER_SILENT_RESTARTS = 3
 # The D-Bus probe: interval, timeout and failures in a row before the proxy
 # gives up.
 BUS_PROBE_INTERVAL = 60.0
@@ -227,6 +231,7 @@ class BlueZBackend:  # pylint: disable=too-many-instance-attributes
         self._passive_ok = True
         self._scan_lock = asyncio.Lock()
         self._last_advertisement = time.monotonic()
+        self._silent_restarts = 0
         self._devices: dict[int, Device] = {}
         self._watchdog: asyncio.Task[None] | None = None
         self._bus_watchdog: asyncio.Task[None] | None = None
@@ -305,6 +310,7 @@ class BlueZBackend:  # pylint: disable=too-many-instance-attributes
 
     def _advertisement(self, adv: RawAdvertisement) -> None:
         self._last_advertisement = time.monotonic()
+        self._silent_restarts = 0
         self._on_advertisement(adv)
 
     # Scanning
@@ -390,23 +396,35 @@ class BlueZBackend:  # pylint: disable=too-many-instance-attributes
             # An unexpected error (a D-Bus error is neither BleakError nor
             # OSError) must not end the watchdog, or the scanner stays off.
             try:
-                await self._check_scanner()
+                if not await self._check_scanner():
+                    return
             except Exception:  # pylint: disable=broad-exception-caught
                 _LOGGER.exception("Scanner watchdog")
                 self._on_scanner_state(ScannerState.FAILED, self._wanted_mode)
 
-    async def _check_scanner(self) -> None:
+    async def _check_scanner(self) -> bool:
+        """Restarts a stopped or silent scanner; False once the proxy gave
+        up on the controller."""
+
         async with self._scan_lock:
             silent = time.monotonic() - self._last_advertisement
             if self._scanner is None:
                 await self._apply_mode()
             elif silent > SCANNER_SILENCE:
+                if self._silent_restarts >= SCANNER_SILENT_RESTARTS:
+                    self._on_fatal(
+                        f"no advertisement for {silent:.0f} s after"
+                        f" {self._silent_restarts} scanner restarts"
+                    )
+                    return False
+                self._silent_restarts += 1
                 _LOGGER.warning(
                     "No advertisement for %.0f s; restarting the scanner",
                     silent,
                 )
                 await self._stop_scanner()
                 await self._apply_mode()
+        return True
 
     # D-Bus health
 
