@@ -24,6 +24,7 @@ repository creates them.
 | `sensor.x1_omni_error` | Error code, 0 = no error |
 | `sensor.x1_omni_water_amount` | Raw water amount 1 to 3 (diagnostic, not on the dashboard) |
 | `select.x1_omni_water_level` | Water amount for mopping: `Niedrig`, `Mittel`, `Hoch` (robot values 1 to 3, names as in the vendor app); selecting an option sends `setWaterInfo` to the robot |
+| `select.x1_omni_mop_mode` | Mop scrub mode: `Standard`, `Tief` (`setWaterInfo.sweepType` 1/2, verified from the vendor app `mop_mode_v1`); selecting an option sends the full `setWaterInfo` (the backend fills the current amount/type) and reads the value back, since the robot sends no `onWaterInfo` event for a scrub change |
 | `sensor.x1_omni_last_clean_area` | Last cleaning, m² |
 | `sensor.x1_omni_last_clean_duration` | Last cleaning, minutes |
 | `sensor.x1_omni_last_clean` | End of the last cleaning run (timestamp), any mode. Attributes: `start`, `end`, `mode` (`mop`, `vacuum`, `unknown`), `type` (`auto`, `spotArea`, `customArea`), `area` (m²), `duration_min` (robot cleaning time without station stops), `elapsed_min` (start to end), `cid` |
@@ -51,7 +52,7 @@ persons of the house, as on the other wall displays.
 
 ## Layout
 
-`main`: header, the status card, "Karte", "Kamera", "Räume", "Steuerung", "Saugstufe" and "Wassermenge". `side`:
+`main`: header, the status card, "Karte", "Kamera", "Räume", "Steuerung", "Saugstufe", "Wassermenge", "Wischmodus" and "Zeitpläne". `side`:
 "Fehler" (only while the error code is not 0), "Station" and "Letzte
 Reinigung". Portrait shows one column, a landscape screen of 900 CSS px or
 more shows two.
@@ -63,11 +64,12 @@ more shows two.
 | Kamera | Live view of `camera.x1_omni_camera`, with one toggle icon in the section's corner (`switch.x1_omni_camera`, lit while streaming). The live card is only mounted while the switch is on, which means frames are arriving: a live card opened earlier gets a 404 from the still empty RTSP source and does not retry once the stream starts. While the switch is off a placeholder ("Kamera aus") is shown. Turning it on takes about 3 s, or up to about 25 s right after a stop |
 | Räume | One chip per room of `sensor.x1_omni_rooms`, sorted by name, as the robot reports them. A tap asks "<Raum> jetzt reinigen?" and publishes the room id as a JSON list (`["2"]`, retain off, QoS 1) to `ecovacs-local/x1-omni/command/clean_segments` with `mqtt.publish`. The chips are dimmed and do nothing while the vacuum is cleaning or returning, or unavailable. The section is hidden while there are no rooms. There are twelve slots; more rooms need more slots in `wd_vacuum_rooms` |
 | Steuerung | Four tiles: Start (Fortsetzen while paused), Pause, Stopp, Zur Station. A tile is dimmed and does nothing when the action does not fit the state (Pause only while cleaning, Stopp while cleaning, paused or returning, Zur Station unless docked or already returning). Stopp and Zur Station ask for confirmation |
-| Saugstufe | Four chips "Stufe 0", "Stufe 1", "Stufe 2", "Stufe 1000"; the current `fan_speed` is highlighted, a tap calls `vacuum.set_fan_speed`. Only numbers are shown because the names of the levels are not verified |
+| Saugstufe | Four chips "Leise", "Standard", "Stark", "Max" (robot values 1000/0/1/2, verified from the vendor app `clean_speed_v1`); the current `fan_speed` is highlighted, a tap calls `vacuum.set_fan_speed`. `fan_speed_list` carries the same labels |
 | Wassermenge | Three chips "Niedrig", "Mittel", "Hoch"; the current option of `select.x1_omni_water_level` is highlighted, a tap calls `select.select_option`. Dimmed while the robot is offline or the select is unavailable |
+| Wischmodus | Two chips "Standard", "Tief"; the current option of `select.x1_omni_mop_mode` is highlighted, a tap calls `select.select_option`. Dimmed while the robot is offline or the select is unavailable |
 | Zeitpläne | `custom:x1-schedule-card` (see "Schedule card" below): the schedules stored on the robot, with a switch each and an editor, and the do-not-disturb window |
 | Fehler | Error code, shown only while `sensor.x1_omni_error` is not 0, `unavailable` or `unknown`. A tap opens the sensor details |
-| Station | Station state, the current water amount (`select.x1_omni_water_level`) and "Wischmopps" (`angelegt` / `abgenommen` from `binary_sensor.x1_omni_mop_attached`) |
+| Station | Station state, the current water amount (`select.x1_omni_water_level`), the mop mode (`select.x1_omni_mop_mode`) and "Wischmopps" (`angelegt` / `abgenommen` from `binary_sensor.x1_omni_mop_attached`) |
 | Letzte Reinigung | When the last run with vacuum and mop and the last run with vacuum only ended ("heute 09:41", "gestern 18:05", weekday within a week, else the date), then area in m² and duration in min of the last run |
 
 An entity that is unavailable or unknown shows "Nicht erreichbar" (state of
