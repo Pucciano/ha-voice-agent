@@ -18,6 +18,8 @@
 #   binary_sensor.x1_omni_mop_attached,
 #   image.x1_omni_map, sensor.x1_omni_rooms, sensor.x1_omni_map_geometry,
 #   sensor.x1_omni_map_edit (the last four through custom:x1-map-card),
+#   sensor.x1_omni_schedules, sensor.x1_omni_schedule_edit (through
+#   custom:x1-schedule-card),
 #   camera.x1_omni_camera, switch.x1_omni_camera
 #   (the switch needs the ecovacs-local backend's "live view secret" and the
 #   viewer's control listener, see docs/vacuum_dashboard.md).
@@ -949,6 +951,17 @@ views:
                       card:
                         type: custom:button-card
                         template: wd_vacuum_waters
+                # List and editor of the schedules stored on the robot: the
+                # x1-schedule-card resource (docs/vacuum_dashboard.md).
+                - type: custom:button-card
+                  template: wd_section
+                  variables:
+                    icon: mdi:calendar-clock
+                    title: Zeitpläne
+                  custom_fields:
+                    body:
+                      card:
+                        type: custom:x1-schedule-card
           side:
             card:
               type: vertical-stack
