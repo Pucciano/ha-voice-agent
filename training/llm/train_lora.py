@@ -1,14 +1,14 @@
 """LoRA training entrypoint for Qwen3-8B tool-calling fine-tuning."""
 
+from __future__ import annotations
+
 import argparse
-import functools
 import json
 import pathlib
+import tempfile
 import typing
 
 import datasets
-import peft
-import torch
 import transformers
 
 DEFAULT_BASE_MODEL = "dev/models/llm/Qwen3-8B"
@@ -121,102 +121,63 @@ def _read_string_list(
     return value
 
 
-def _format_messages(
-    example: dict[str, typing.Any],
-    tokenizer: transformers.PreTrainedTokenizerBase,
-) -> dict[str, str]:
-    messages = example.get("messages", [])
-    if not isinstance(messages, list):
-        return {"text": ""}
-
-    try:
-        text = tokenizer.apply_chat_template(
-            messages,
-            tokenize=False,
-            add_generation_prompt=False,
-        )
-    except (TypeError, ValueError):
-        return {"text": ""}
-
-    if not isinstance(text, str):
-        return {"text": ""}
-
-    return {"text": text}
-
-
-def _has_text(example: dict[str, typing.Any]) -> bool:
-    text = example.get("text", "")
-    return isinstance(text, str) and bool(text)
-
-
-def _tokenize_text(
-    example: dict[str, typing.Any],
-    tokenizer: transformers.PreTrainedTokenizerBase,
-    max_seq_length: int,
-) -> dict[str, list[int]]:
-    text = example.get("text", "")
-    if not isinstance(text, str) or not text:
-        return {
-            "input_ids": [],
-            "attention_mask": [],
-        }
-
-    encoded = tokenizer(
-        text,
-        truncation=True,
-        max_length=max_seq_length,
-        padding=False,
+def _encode_step(example: dict, tokenizer, max_seq_length: int) -> dict | None:
+    """Train only the last assistant step. Never cut the target off a long prompt."""
+    messages = example["messages"]
+    if not messages or messages[-1].get("role") != "assistant":
+        raise ValueError("Expected an assistant target")
+    options = {"tools": example.get("tools") or None, "tokenize": True}
+    prompt = tokenizer.apply_chat_template(
+        messages[:-1], add_generation_prompt=True, **options
     )
-    input_ids = encoded.get("input_ids", [])
-    attention_mask = encoded.get("attention_mask", [])
-    if not isinstance(input_ids, list):
-        input_ids = []
-    if not isinstance(attention_mask, list):
-        attention_mask = []
-
+    tokens = tokenizer.apply_chat_template(
+        messages, add_generation_prompt=False, **options
+    )
+    if tokens[: len(prompt)] != prompt or len(tokens) == len(prompt):
+        raise ValueError(
+            "Chat template does not preserve the generation prefix"
+        )
+    if len(tokens) > max_seq_length:
+        return None
     return {
-        "input_ids": input_ids,
-        "attention_mask": attention_mask,
+        "input_ids": tokens,
+        "attention_mask": [1] * len(tokens),
+        "labels": [-100] * len(prompt) + tokens[len(prompt) :],
     }
 
 
-def _has_input_ids(example: dict[str, typing.Any]) -> bool:
-    input_ids = example.get("input_ids", [])
-    return isinstance(input_ids, list) and bool(input_ids)
-
-
 def _load_training_dataset(
-    dataset_path: pathlib.Path,
-    tokenizer: transformers.PreTrainedTokenizerBase,
-    max_seq_length: int,
+    dataset_path: pathlib.Path, tokenizer, max_seq_length: int
 ) -> datasets.Dataset:
-    dataset = datasets.load_dataset(
-        "json",
-        data_files=str(dataset_path),
-        split="train",
-    )
+    # Render before Arrow sees the heterogeneous tool and JSON schemas.
+    def rows():
+        skipped = 0
+        with dataset_path.open(encoding="utf-8") as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                encoded = _encode_step(
+                    json.loads(line), tokenizer, max_seq_length
+                )
+                if encoded is None:
+                    skipped += 1
+                else:
+                    yield encoded
+        print(f"Skipped {skipped} steps over {max_seq_length} tokens.")
 
-    formatted = dataset.map(
-        functools.partial(_format_messages, tokenizer=tokenizer),
-        remove_columns=dataset.column_names,
-    )
-    formatted = formatted.filter(_has_text)
-
-    tokenized = formatted.map(
-        functools.partial(
-            _tokenize_text,
-            tokenizer=tokenizer,
-            max_seq_length=max_seq_length,
-        ),
-        remove_columns=formatted.column_names,
-    )
-    tokenized = tokenized.filter(_has_input_ids)
-    if len(tokenized) == 0:
-        raise ValueError("No training examples found after preprocessing.")
-    return tokenized
+    # Do not reuse a cache for a dataset regenerated at the same path.
+    with tempfile.TemporaryDirectory() as cache:
+        dataset = datasets.Dataset.from_generator(
+            rows, keep_in_memory=True, cache_dir=cache
+        )
+    if not len(dataset):
+        raise ValueError("No complete examples within the context window.")
+    return dataset
 
 
-def _resolve_torch_dtype(config: dict[str, typing.Any]) -> torch.dtype:
+def _resolve_torch_dtype(config: dict[str, typing.Any]):
+    import torch
+
     use_bf16 = _read_bool(config, "bf16", True)
     use_fp16 = _read_bool(config, "fp16", False)
     if use_bf16 and use_fp16:
@@ -310,11 +271,6 @@ def main() -> None:
     _validate_config(config)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    if not torch.cuda.is_available() and not args.dry_run:
-        raise RuntimeError(
-            "CUDA GPU is required for full training in this workflow."
-        )
-
     tokenizer = transformers.AutoTokenizer.from_pretrained(
         args.base_model,
         trust_remote_code=True,
@@ -323,7 +279,7 @@ def main() -> None:
         tokenizer.pad_token = tokenizer.eos_token
     tokenizer.padding_side = "right"
 
-    max_seq_length = _read_int(config, "max_seq_length", 4096)
+    max_seq_length = _read_int(config, "max_seq_length", 16384)
     train_dataset = _load_training_dataset(
         dataset_path=dataset_path,
         tokenizer=tokenizer,
@@ -346,6 +302,11 @@ def main() -> None:
         print("Dry run complete; no training executed.")
         return
 
+    import peft
+    import torch
+
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA GPU is required for full training.")
     torch_dtype = _resolve_torch_dtype(config)
     model = transformers.AutoModelForCausalLM.from_pretrained(
         args.base_model,
@@ -378,9 +339,9 @@ def main() -> None:
     model.print_trainable_parameters()
 
     training_args = _build_training_args(config, output_dir)
-    data_collator = transformers.DataCollatorForLanguageModeling(
+    data_collator = transformers.DataCollatorForSeq2Seq(
         tokenizer=tokenizer,
-        mlm=False,
+        label_pad_token_id=-100,
     )
 
     trainer = transformers.Trainer(

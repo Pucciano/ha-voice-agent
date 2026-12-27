@@ -7,6 +7,7 @@ model alias, so the upstream model can change without touching them.
 
 import asyncio
 import contextlib
+import copy
 import datetime
 import hmac
 import json
@@ -22,6 +23,7 @@ import httpx
 import app.capture as capture
 import app.config as config
 import app.limits as limits
+import app.music as music
 import app.tool_calls as tool_calls
 import app.tool_names as tool_names
 import app.upstream as upstream
@@ -165,7 +167,7 @@ def create_app(
 
     api = fastapi.FastAPI(
         title="ha-voice-agent llm_proxy",
-        version="0.2.1",
+        version="0.2.2",
         lifespan=lifespan,
     )
 
@@ -256,7 +258,7 @@ def create_app(
         try:
             response = await http_client().post(
                 chat_url,
-                json=upstream.build_payload(payload, settings),
+                json=payload,
                 headers=upstream.headers(settings),
             )
         except httpx.TimeoutException as exc:
@@ -358,11 +360,43 @@ def create_app(
                 headers=_NO_RETRY,
             )
 
+        attempts = []
+
+        async def forward(body: dict) -> tuple[int, bool, dict]:
+            outgoing = upstream.build_payload(body, settings)
+            start = time.perf_counter()
+            status, unavailable, incoming = await post_chat_completion(outgoing)
+            if settings.capture_enabled:
+                # Name qualification mutates the response. Snapshot every
+                # attempt first, including provider-specific content blocks.
+                attempts.append(
+                    {
+                        "request": outgoing,
+                        "response": copy.deepcopy(incoming)
+                        if not unavailable
+                        else None,
+                        "status": None if unavailable else status,
+                        "transport_error": incoming.get("error")
+                        if unavailable
+                        else None,
+                        "latency_ms": round(
+                            (time.perf_counter() - start) * 1000, 3
+                        ),
+                    }
+                )
+            return status, unavailable, incoming
+
         final_payload, fixed_tool_names = tool_names.qualify_history(payload)
+        turn = music.classify(final_payload)
+        if turn is not None:
+            final_payload = {**final_payload, "tools": turn.tools}
+            if not turn.tools:
+                final_payload.pop("tools")
+                final_payload.pop("tool_choice", None)
         retries_used = 0
 
-        final_status, unreachable, final_response_json = (
-            await post_chat_completion(final_payload)
+        final_status, unreachable, final_response_json = await forward(
+            final_payload
         )
         fixed_tool_names += tool_names.qualify_response(
             final_response_json, payload.get("tools")
@@ -378,15 +412,29 @@ def create_app(
                 invalid_response=final_response_json,
                 problems=invalid_tool_calls,
             )
-            final_status, unreachable, final_response_json = (
-                await post_chat_completion(final_payload)
+            final_status, unreachable, final_response_json = await forward(
+                final_payload
             )
             fixed_tool_names += tool_names.qualify_response(
                 final_response_json, payload.get("tools")
             )
 
+        routing = {}
+        if turn is not None and final_status == 200:
+            original = final_response_json
+            final_response_json, decision = music.guard(turn, original)
+            routing = {
+                "route": "music",
+                "decision": decision,
+                "tool_names": [t["function"]["name"] for t in turn.tools],
+            }
+            if original is not final_response_json:
+                routing["model_response"] = original
+
         latency_ms = round((time.perf_counter() - started_at) * 1000.0, 3)
         capture_record = {
+            "capture_version": 2,
+            "upstream_attempts": attempts,
             "request_id": request_id,
             "request_timestamp": request_timestamp,
             "response_timestamp": datetime.datetime.now(
@@ -406,6 +454,8 @@ def create_app(
             "host": os.getenv("HOSTNAME", "unknown"),
             "usage": final_response_json.get("usage"),
         }
+        if routing:
+            capture_record["routing"] = routing
         await capture_if_enabled(capture_record)
         LOGGER.info(
             "chat %s: status %d in %.0f ms, %d tool calls, repair %d",

@@ -76,6 +76,13 @@ Satellite -> Home Assistant, pipeline "AIVI Cloud"
 6. On the satellite's device page, set **Assistent** to "AIVI Cloud". The
    old pipeline stays as it is.
 
+## Music playback
+
+The optional [Music Assistant scripts and proxy guard](music_assistant.md)
+add Spotify playback to the LLM pipeline. Follow the routing instructions
+there before using them. With local handling enabled, the built-in agent can
+consume a music command before the proxy sees it.
+
 ## Choose the model
 
 `training/eval/eval_assist_agent.py` compares chat models on the real Assist
@@ -120,6 +127,27 @@ The instructions carry what the runs taught:
 - A switch command calls the tool directly, a room command names the room.
 - A statement is no command. "Der Trockner läuft nicht mehr" switched the
   dryer's plug off before this rule; now the agent asks.
+
+## Thinking
+
+`mistral-small-latest` resolves to Mistral Small 4, which supports reasoning
+through `reasoning_effort`. The production proxy does not request it:
+`LLM_UPSTREAM_EXTRA_BODY` is empty, so answers are plain text. Measured
+directly against the API on 2026-12-27: with no parameter, `reasoning_tokens`
+is 0 and `content` is a string; with `"high"`, `content` becomes a list of
+`thinking` and `text` blocks.
+
+The proxy forwards whatever the upstream returns, so a list reaches Home
+Assistant unchanged. Whether the `llama_cpp` integration reads list content
+has not been tested. Enable `reasoning_effort` in production only after a
+test through the real satellite.
+
+Captures keep every upstream attempt unchanged, including the `thinking`
+blocks and the `usage` details (`capture_version` 2). A test with
+`mistral-large-latest` and `"high"` on 2026-12-27 recorded `reasoning_tokens`
+348 and both block types. The model name returned by the API was
+`mistral-large-latest`. The docs name Large 4 as `mistral-large-4-0`, so
+the alias was confirmed only by that field.
 
 ## Measured
 

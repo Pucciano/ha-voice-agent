@@ -168,6 +168,8 @@ def _alternative_matches(alternative: dict[str, Any], step: dict) -> bool:
 def check(case: dict[str, Any], step: dict[str, Any]) -> bool:
     """Any accepted alternative matches and no forbidden tool is called."""
 
+    if "max_calls" in case and len(step["calls"]) > case["max_calls"]:
+        return False
     forbidden = set(case.get("forbid", []))
     if any(call["tool"] in forbidden for call in step["calls"]):
         return False

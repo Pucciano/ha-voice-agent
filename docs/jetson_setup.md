@@ -683,7 +683,7 @@ scp -r compose/jetson/docker-compose.yml scripts/jetson_capture.sh services/stt_
 ```
 
 ```bash
-ssh aivi@<jetson-ip> 'cd /tmp/aivi-update && docker build -t aivi/stt-capture:0.1.1 stt_capture && docker build -t aivi/stt-bridge:0.1.0 stt_bridge && docker build -t aivi/llm-proxy:0.2.1 llm_proxy'
+ssh aivi@<jetson-ip> 'cd /tmp/aivi-update && docker build -t aivi/stt-capture:0.1.1 stt_capture && docker build -t aivi/stt-bridge:0.1.0 stt_bridge && docker build -t aivi/llm-proxy:0.2.2 llm_proxy'
 ```
 
 Update `aivi-capture`, which creates `aivi-llm/` on the drive, and install

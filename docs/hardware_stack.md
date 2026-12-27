@@ -13,12 +13,12 @@ this GPU. The 24 GB VRAM budget is the hard constraint that determines model
 choice, context window size, and whether the STT model runs on GPU or CPU.
 
 The VRAM allocation below reflects the default configuration with Qwen3-8B
-served in FP16, an 8192-token context window, and Whisper large-v3 on GPU.
+served in FP16, a 16384-token context window, and Whisper large-v3 on GPU.
 
 | Component | VRAM | Notes |
 |---|---:|---|
 | Qwen3-8B (FP16) | ~16 GB | 8B parameters at 2 bytes each |
-| KV cache (8192 context) | ~2-3 GB | single sequence, prefix caching enabled |
+| KV cache (16384 context) | ~2.5 GB | single sequence, prefix caching enabled |
 | Whisper large-v3 (float16) | ~3 GB | CTranslate2 runtime |
 | Piper TTS | ~0 GB | CPU by default |
 | CUDA overhead | ~1-2 GB | driver context and runtime buffers |

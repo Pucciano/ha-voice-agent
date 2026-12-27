@@ -63,13 +63,39 @@ python scripts/stt_capture_ingest.py \
 
 ## 4) LLM dataset preparation
 
-Convert captures into SFT-ready JSONL:
+Keep the original captures unchanged. Review the whole exchange including
+the tool arguments, target, result and spoken answer. Write the request ID of
+each correct assistant step to `dev/datasets/meta/approved_llm.txt`, one ID
+per line. This file stays outside Git. Keep a conversation entirely in
+training or entirely in evaluation. Never approve a request just because a
+tool returned HTTP 200. Exclude the whole faulty Spotify/TV exchange from
+training and use its anonymised command as a regression case.
+
+The exporter preserves the offered tool schemas and the history. It filters
+out blocked calls, retries, invalid JSON arguments, undeclared tools and
+unsuccessful HTTP responses. For routed music calls it also looks for the
+corresponding accepted result in the next HA request, including across day
+boundaries. Keep both captures. Acknowledgement of a queue operation or
+collection request does not verify playback. Each assistant step needs its
+own approval. A correct refusal can be reviewed separately, but blocked
+proxy substitutions are excluded. Review older captures manually as they
+lack routing decisions.
+
+Convert the approved steps into SFT-ready JSONL with this command.
 
 ```bash
 python training/llm/prepare_dataset.py \
   --input-dir dev/datasets/llm \
+  --approved-ids dev/datasets/meta/approved_llm.txt \
   --output dev/datasets/meta/llm_sft.jsonl
 ```
+
+The Qwen chat template receives the same tool definitions as the model.
+Only the final assistant step contributes to the loss. Prior assistant
+turns, tool results and prompts are context. The 16384-token training window
+matches the default vLLM configuration. Long examples are counted and
+skipped as a whole. Check the dry-run count before training. Token counts
+from other providers are only estimates for Qwen.
 
 ## 5) Qwen3-8B LoRA training (CUDA)
 

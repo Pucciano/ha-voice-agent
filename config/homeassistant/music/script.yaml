@@ -1,0 +1,257 @@
+# Install as three scripts. Expose only music_play and music_control.
+# Bind the two local entity IDs below after enabling the MA integration.
+music_target:
+  alias: Musikziel
+  mode: parallel
+  sequence:
+    - variables:
+        players:
+          wohnzimmer: media_player.wohnzimmer_aivi
+          küche: media_player.pulse_flex_8944
+        player: "{{ players.get(room | default('Wohnzimmer') | trim | lower, '') }}"
+        target_info:
+          player: "{{ player }}"
+          ready: >-
+            {{ player in integration_entities('music_assistant')
+               and states(player) not in ['unavailable', 'unknown']
+               and state_attr(player, 'group_members') | default([], true) | count <= 1 }}
+    - stop: Ziel geprüft
+      response_variable: target_info
+
+music_play:
+  alias: Musik suchen und abspielen
+  description: >-
+    Sucht auf Spotify. play startet die Auswahl, queue hängt sie an,
+    search sucht nur. Bei Fehlern keine weiteren Aktionen ausführen.
+  mode: queued
+  max: 3
+  fields:
+    operation:
+      name: Aktion
+      required: true
+      selector:
+        select:
+          options: [play, queue, search]
+    query:
+      name: Name
+      description: Nur Titel oder Name ohne Anbieter, Raum und gegebenenfalls Interpret.
+      required: true
+      selector:
+        text: {}
+    media_type:
+      name: Typ
+      required: true
+      selector:
+        select:
+          options: [track, artist, album, playlist]
+    artist:
+      name: Interpret
+      description: Nur für Titel und Alben, wenn ausdrücklich genannt.
+      selector:
+        text: {}
+    room:
+      name: Raum
+      description: Ohne Ortsangabe Wohnzimmer.
+      selector:
+        select:
+          options: [Wohnzimmer, Küche]
+  sequence:
+    - variables:
+        title: "{{ query | default('') | trim }}"
+        performer: "{{ artist | default('') | trim }}"
+        kind: "{{ media_type | default('') }}"
+        op: "{{ operation | default('') }}"
+        result:
+          status: invalid
+    - if: >-
+        {{ op not in ['play', 'queue', 'search']
+           or kind not in ['track', 'artist', 'album', 'playlist']
+           or query is not string or not title or title | string | length > 160
+           or (artist is defined and artist is not string)
+           or performer | string | length > 120
+           or (performer and kind not in ['track', 'album']) }}
+      then:
+        - stop: Ungültige Suche
+          response_variable: result
+    - action: script.music_target
+      data:
+        room: "{{ room | default('Wohnzimmer') }}"
+      response_variable: destination
+    - if: "{{ not destination.ready }}"
+      then:
+        - variables:
+            result:
+              status: unavailable
+        - stop: Kein eindeutiger verfügbarer Player
+          response_variable: result
+    - action: music_assistant.search
+      data:
+        config_entry_id: "{{ config_entry_id(destination.player) }}"
+        name: "{{ title }}"
+        artist: "{{ performer }}"
+        media_type: "{{ kind }}"
+        limit: 10
+      response_variable: catalog
+    - variables:
+        # Only MA catalog URIs, never a URL or player supplied by the LLM.
+        matches: >-
+          {%- set ns = namespace(items=[]) -%}
+          {%- for item in catalog.get(kind ~ 's', []) -%}
+            {%- set names = item.artists | default([], true) | map(attribute='name') | list -%}
+            {%- if item.uri | default('') | regex_match('^spotify(--[a-zA-Z0-9_-]+)?://' ~ kind ~ '/[a-zA-Z0-9]+$')
+                   and item.name | lower == title | lower
+                   and (not performer or performer | lower in names | map('lower') | list) -%}
+              {%- set ns.items = ns.items + [dict(uri=item.uri, title=item.name,
+                  artist=names | join(', '), version=item.version | default('', true))] -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ ns.items | sort(attribute='version') }}
+    - if: "{{ not matches }}"
+      then:
+        - variables:
+            result:
+              status: not_found
+        - stop: Kein passender Spotify-Treffer
+          response_variable: result
+    - if: >-
+        {{ op == 'search' or (not performer and
+           (matches | map(attribute='artist') | unique | list | count > 1
+            or (kind in ['playlist', 'artist'] and matches | count > 1))) }}
+      then:
+        - variables:
+            result:
+              status: "{{ 'found' if op == 'search' else 'ambiguous' }}"
+              choices: "{{ matches[:3] }}"
+        - stop: Nur Suchergebnisse
+          response_variable: result
+    - variables:
+        selected: "{{ matches[0] }}"
+        player: "{{ destination.player }}"
+    - action: music_assistant.play_media
+      target:
+        entity_id: "{{ player }}"
+      data:
+        media_id: "{{ selected.uri }}"
+        media_type: "{{ kind }}"
+        enqueue: "{{ 'add' if op == 'queue' else 'replace' }}"
+    # Keep wait and its result in the same HA script scope.
+    - wait_template: >-
+        {{ op != 'play' or kind != 'track' or
+           (is_state(player, 'playing') and
+            state_attr(player, 'media_content_id') == selected.uri) }}
+      timeout: "00:00:08"
+      continue_on_timeout: true
+    - variables:
+        result:
+          status: >-
+            {{ 'queued' if op == 'queue' else
+               'requested' if kind != 'track' else
+               'playing' if wait.completed else 'unconfirmed' }}
+          title: "{{ selected.title }}"
+          artist: "{{ selected.artist }}"
+          room: "{{ room | default('Wohnzimmer') }}"
+    - stop: Rückmeldung des Players
+      response_variable: result
+
+music_control:
+  alias: Musik steuern
+  description: Steuert die Musik im genannten Raum. transfer verschiebt die Wiedergabe nach destination_room.
+  mode: queued
+  max: 3
+  fields:
+    operation:
+      name: Aktion
+      required: true
+      selector:
+        select:
+          options: [pause, resume, stop, next, previous, repeat_one, repeat_off, shuffle_on, shuffle_off, current, transfer]
+    room:
+      name: Raum
+      description: Aktueller Raum, standardmäßig Wohnzimmer.
+      selector:
+        select:
+          options: [Wohnzimmer, Küche]
+    destination_room:
+      name: Zielraum
+      description: Nur für transfer.
+      selector:
+        select:
+          options: [Wohnzimmer, Küche]
+  sequence:
+    - action: script.music_target
+      data:
+        room: "{{ room | default('Wohnzimmer') }}"
+      response_variable: source
+    - variables:
+        player: "{{ source.player }}"
+        op: "{{ operation | default('') }}"
+        services:
+          pause: media_player.media_pause
+          resume: media_player.media_play
+          stop: media_player.media_stop
+          next: media_player.media_next_track
+          previous: media_player.media_previous_track
+        result:
+          status: invalid
+    - if: "{{ not source.ready }}"
+      then:
+        - variables:
+            result:
+              status: unavailable
+        - stop: Player nicht verfügbar
+          response_variable: result
+    - choose:
+        - conditions: "{{ op == 'current' }}"
+          sequence:
+            - variables:
+                result:
+                  status: current
+                  state: "{{ states(player) }}"
+                  title: "{{ state_attr(player, 'media_title') }}"
+                  artist: "{{ state_attr(player, 'media_artist') }}"
+            - stop: Wiedergabestatus
+              response_variable: result
+        - conditions: "{{ op in services }}"
+          sequence:
+            - action: "{{ services[op] }}"
+              target:
+                entity_id: "{{ player }}"
+        - conditions: "{{ op in ['shuffle_on', 'shuffle_off'] }}"
+          sequence:
+            - action: media_player.shuffle_set
+              target:
+                entity_id: "{{ player }}"
+              data:
+                shuffle: "{{ op == 'shuffle_on' }}"
+        - conditions: "{{ op in ['repeat_one', 'repeat_off'] }}"
+          sequence:
+            - action: media_player.repeat_set
+              target:
+                entity_id: "{{ player }}"
+              data:
+                repeat: "{{ 'one' if op == 'repeat_one' else 'off' }}"
+        - conditions: "{{ op == 'transfer' and destination_room is defined }}"
+          sequence:
+            - action: script.music_target
+              data:
+                room: "{{ destination_room }}"
+              response_variable: destination
+            - if: "{{ not destination.ready or destination.player == player }}"
+              then:
+                - stop: Ungültiges Ziel
+                  response_variable: result
+            - action: music_assistant.transfer_queue
+              target:
+                entity_id: "{{ destination.player }}"
+              data:
+                source_player: "{{ player }}"
+                auto_play: true
+      default:
+        - stop: Unbekannter Befehl
+          response_variable: result
+    - variables:
+        result:
+          status: requested
+          operation: "{{ op }}"
+    - stop: Auftrag erteilt
+      response_variable: result

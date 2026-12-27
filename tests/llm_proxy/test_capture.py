@@ -121,3 +121,42 @@ def test_capture_lists_no_fixed_names_for_a_clean_request(tmp_path):
     (capture_file,) = (drive / "aivi-llm").glob("llm_capture_*.jsonl")
     record = json.loads(capture_file.read_text(encoding="utf-8"))
     assert record["fixed_tool_names"] == []
+
+
+def test_raw_attempts_before_name_normalization_and_retry(tmp_path):
+    import httpx
+    from helpers import ASSIST_TOOLS, FakeUpstream, completion, tool_call
+
+    initial = completion(None, [tool_call('{"name": "Licht",}')])
+    initial["choices"][0]["message"]["reasoning_content"] = "provider field"
+    initial["usage"]["completion_tokens_details"] = {"reasoning_tokens": 15}
+    retry = completion(None, [tool_call('{"name": "Licht"}')])
+    retry["choices"][0]["message"]["content"] = [
+        {"type": "thinking", "thinking": [{"type": "text", "text": "block"}]}
+    ]
+    upstream = FakeUpstream(
+        httpx.Response(200, json=initial), httpx.Response(200, json=retry)
+    )
+    payload = chat_request(tools=ASSIST_TOOLS)
+    with proxy(
+        upstream=upstream,
+        LLM_PROXY_ENABLE_CAPTURE="true",
+        LLM_PROXY_CAPTURE_DIR=str(tmp_path),
+        LLM_PROXY_LOG_DIR=str(tmp_path),
+    ) as (client, _):
+        result = client.post(
+            "/v1/chat/completions", headers=auth(), json=payload
+        ).json()
+    record = json.loads(next(tmp_path.glob("*.jsonl")).read_text())
+    assert record["request"] == payload and record["response"] == result
+    assert record["capture_version"] == 2
+    attempts = record["upstream_attempts"]
+    assert [a["request"] for a in attempts] == upstream.bodies()
+    assert [a["response"] for a in attempts] == [initial, retry]
+    assert (
+        record["response"]["choices"][0]["message"]["tool_calls"][0][
+            "function"
+        ]["name"]
+        == "intent__HassTurnOn"
+    )
+    assert UPSTREAM_KEY not in str(record) and CLIENT_KEY not in str(record)
