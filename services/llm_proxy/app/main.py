@@ -24,6 +24,7 @@ import app.capture as capture
 import app.config as config
 import app.limits as limits
 import app.music as music
+import app.reasoning as reasoning
 import app.tool_calls as tool_calls
 import app.tool_names as tool_names
 import app.upstream as upstream
@@ -167,7 +168,7 @@ def create_app(
 
     api = fastapi.FastAPI(
         title="ha-voice-agent llm_proxy",
-        version="0.2.3",
+        version="0.2.4",
         lifespan=lifespan,
     )
 
@@ -418,6 +419,8 @@ def create_app(
             fixed_tool_names += tool_names.qualify_response(
                 final_response_json, payload.get("tools")
             )
+
+        final_response_json = reasoning.for_client(final_response_json)
 
         routing = {}
         if turn is not None and final_status == 200:

@@ -126,7 +126,7 @@ services:
       - de
 
   llm-proxy:
-    image: aivi/llm-proxy:0.2.3
+    image: aivi/llm-proxy:0.2.4
     pull_policy: never
     restart: unless-stopped
     user: "1000:1000"
@@ -146,10 +146,11 @@ services:
       TZ: ${TZ:-Europe/Berlin}
       LLM_UPSTREAM_BASE_URL: ${LLM_UPSTREAM_BASE_URL:-https://api.mistral.ai/v1}
       LLM_UPSTREAM_API_KEY: ${MISTRAL_API_KEY:-}
-      LLM_UPSTREAM_MODEL: ${LLM_UPSTREAM_MODEL:-mistral-small-latest}
+      LLM_UPSTREAM_MODEL: ${LLM_UPSTREAM_MODEL:-mistral-large-latest}
       # Mistral refuses OpenAI's `user`; Home Assistant sends it.
       LLM_UPSTREAM_DROP_PARAMS: user
-      LLM_UPSTREAM_EXTRA_BODY: ${LLM_UPSTREAM_EXTRA_BODY:-}
+      # Reasoning on: the raw capture keeps the thinking blocks, the client gets text.
+      LLM_UPSTREAM_EXTRA_BODY: '{"reasoning_effort":"high"}'
       # The model name Home Assistant sees; it stays when the upstream changes.
       LLM_PROXY_MODEL_ALIAS: aivi
       LLM_PROXY_API_KEY: ${LLM_PROXY_API_KEY:-}

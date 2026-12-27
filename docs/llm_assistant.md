@@ -131,16 +131,17 @@ The instructions carry what the runs taught:
 ## Thinking
 
 `mistral-small-latest` resolves to Mistral Small 4, which supports reasoning
-through `reasoning_effort`. The production proxy does not request it:
-`LLM_UPSTREAM_EXTRA_BODY` is empty, so answers are plain text. Measured
-directly against the API on 2026-12-27: with no parameter, `reasoning_tokens`
-is 0 and `content` is a string; with `"high"`, `content` becomes a list of
-`thinking` and `text` blocks.
+through `reasoning_effort`. Measured directly against the API on 2026-12-27: with no parameter,
+`reasoning_tokens` is 0 and `content` is a string; with `"high"`, `content`
+becomes a list of `thinking` and `text` blocks.
 
-The proxy forwards whatever the upstream returns, so a list reaches Home
-Assistant unchanged. Whether the `llama_cpp` integration reads list content
-has not been tested. Enable `reasoning_effort` in production only after a
-test through the real satellite.
+Home Assistant's `llama_cpp` integration fails with HTTP 500 on list content.
+The proxy (0.2.4) therefore serves only the text blocks to the client
+(`services/llm_proxy/app/reasoning.py`) and keeps the raw answer in the
+capture. Production uses `mistral-large-latest` with `reasoning_effort`
+`"high"` since 2026-12-27 (compose default; overridable through
+`LLM_UPSTREAM_MODEL` and `LLM_UPSTREAM_EXTRA_BODY`). Latency rises: a
+short command takes 2 to 3 s, and a pause about 9 s.
 
 Captures keep every upstream attempt unchanged, including the `thinking`
 blocks and the `usage` details (`capture_version` 2). A test with
