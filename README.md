@@ -80,13 +80,13 @@ the speaker's analog input, which gives the XVF3800 an echo reference
 ## VRAM budget
 
 The entire runtime stack must fit within the 24 GB available on the RTX 3090
-Ti. The allocation below reflects Qwen3-8B served in FP16 with an 8192-token
+Ti. The allocation below reflects Qwen3-8B served in FP16 with a 16384-token
 context window and Whisper large-v3 running on the same GPU.
 
 | Component | VRAM | Notes |
 |---|---:|---|
 | Qwen3-8B (FP16) | ~16 GB | 8B parameters at 2 bytes each |
-| KV cache (8192 context) | ~2-3 GB | single sequence, prefix caching enabled |
+| KV cache (16384 context) | ~2.5 GB | single sequence, prefix caching enabled |
 | Whisper large-v3 (float16) | ~3 GB | CTranslate2 runtime on GPU |
 | Piper TTS | ~0 GB | runs on CPU by default |
 | CUDA overhead | ~1-2 GB | driver context and runtime buffers |
@@ -211,7 +211,7 @@ development workflow. It exposes the same OpenAI-compatible endpoints as vLLM
 validation with a single retry repair mechanism. Every request-response pair is
 written to JSONL files under `dev/datasets/llm/`, capturing timestamps,
 latency, token counts, tool-call validity, and whether a repair attempt was
-needed. This captured data feeds directly into the LoRA fine-tuning pipeline.
+needed. Only reviewed requests are eligible for LoRA training.
 
 The upstream is any OpenAI-compatible server. On the Jetson the proxy maps a
 fixed model alias to a cloud model, keeps the provider key, requires a client
@@ -228,6 +228,7 @@ LoRA fine-tuning. Detailed instructions are in `docs/training_pipeline.md`.
 ```bash
 python training/llm/prepare_dataset.py \
   --input-dir dev/datasets/llm \
+  --approved-ids dev/datasets/meta/approved_llm.txt \
   --output dev/datasets/meta/llm_sft.jsonl
 
 python training/llm/train_lora.py \

@@ -56,11 +56,13 @@ rsync -avz inference-server:ha-voice-agent/dev/datasets/llm/ \
 ```
 
 Once the raw captures are on the training machine, convert them into the SFT
-format expected by the training script:
+format expected by the training script. Review request IDs as described in
+[the training pipeline](training_pipeline.md#4-llm-dataset-preparation).
 
 ```bash
 python training/llm/prepare_dataset.py \
   --input-dir /path/to/training/dev/datasets/llm \
+  --approved-ids /path/to/training/dev/datasets/meta/approved_llm.txt \
   --output /path/to/training/dev/datasets/meta/llm_sft.jsonl
 ```
 

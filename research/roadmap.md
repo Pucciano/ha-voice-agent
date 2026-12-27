@@ -50,7 +50,7 @@ This table will be kept accurate as configs solidify.
 
 | Component | Mode | Target VRAM | Notes |
 |---|---:|---:|---|
-| vLLM (Qwen3-8B) | prod/dev | 14–18 GB | FP16/BF16; tuned `gpu_memory_utilization`; `max_model_len` 8192 |
+| vLLM (Qwen3-8B) | prod/dev | 14–18 GB | FP16/BF16; tuned `gpu_memory_utilization`; `max_model_len` 16384 |
 | KV cache | prod/dev | 2–5 GB | depends on context length + concurrency |
 | Faster-Whisper STT | dev/prod | 0–3 GB | local CT2 model, GPU default |
 | TTS (Piper) | prod/dev | ~0 GB | CPU by default |

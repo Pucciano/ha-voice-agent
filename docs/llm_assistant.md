@@ -76,6 +76,13 @@ Satellite -> Home Assistant, pipeline "AIVI Cloud"
 6. On the satellite's device page, set **Assistent** to "AIVI Cloud". The
    old pipeline stays as it is.
 
+## Music playback
+
+The optional [Music Assistant scripts and proxy guard](music_assistant.md)
+add Spotify playback to the LLM pipeline. Follow the routing instructions
+there before using them. With local handling enabled, the built-in agent can
+consume a music command before the proxy sees it.
+
 ## Choose the model
 
 `training/eval/eval_assist_agent.py` compares chat models on the real Assist
@@ -120,6 +127,28 @@ The instructions carry what the runs taught:
 - A switch command calls the tool directly, a room command names the room.
 - A statement is no command. "Der Trockner läuft nicht mehr" switched the
   dryer's plug off before this rule; now the agent asks.
+
+## Thinking
+
+`mistral-small-latest` resolves to Mistral Small 4, which supports reasoning
+through `reasoning_effort`. Measured directly against the API on 2026-12-27: with no parameter,
+`reasoning_tokens` is 0 and `content` is a string; with `"high"`, `content`
+becomes a list of `thinking` and `text` blocks.
+
+Home Assistant's `llama_cpp` integration fails with HTTP 500 on list content.
+The proxy (0.2.4) therefore serves only the text blocks to the client
+(`services/llm_proxy/app/reasoning.py`) and keeps the raw answer in the
+capture. Production uses `mistral-large-latest` with `reasoning_effort`
+`"high"` since 2026-12-27 (compose default; overridable through
+`LLM_UPSTREAM_MODEL` and `LLM_UPSTREAM_EXTRA_BODY`). Latency rises: a
+short command takes 2 to 3 s, and a pause about 9 s.
+
+Captures keep every upstream attempt unchanged, including the `thinking`
+blocks and the `usage` details (`capture_version` 2). A test with
+`mistral-large-latest` and `"high"` on 2026-12-27 recorded `reasoning_tokens`
+348 and both block types. The model name returned by the API was
+`mistral-large-latest`. The docs name Large 4 as `mistral-large-4-0`, so
+the alias was confirmed only by that field.
 
 ## Measured
 

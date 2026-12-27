@@ -34,7 +34,7 @@ services:
       - --kv-cache-dtype
       - ${VLLM_KV_CACHE_DTYPE:-auto}
       - --max-model-len
-      - ${VLLM_MAX_MODEL_LEN:-8192}
+      - ${VLLM_MAX_MODEL_LEN:-16384}
       - --max-num-batched-tokens
       - ${VLLM_MAX_NUM_BATCHED_TOKENS:-2048}
       - --max-num-seqs
