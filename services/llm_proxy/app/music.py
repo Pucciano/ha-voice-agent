@@ -28,6 +28,13 @@ _MUSIC = re.compile(
     r"warteschlange|zufallswiedergabe|shuffle)\b",
     re.IGNORECASE,
 )
+# Text answers without a tool call have no side effect, but must not claim one.
+_CLAIM = re.compile(
+    r"\b(spiel\w*|läuft|laeuft|gestartet|gespielt|abgespielt|starte\w*|"
+    r"pausiert|gestoppt|stoppe\w*|hinzugefügt|eingestellt|gesendet|"
+    r"wiedergabe|warteschlange|übersprung\w*|zufallswiedergabe|lautstärke)\b",
+    re.IGNORECASE,
+)
 _PLAY = re.compile(
     r"\b(spiele?|abspielen|spielst|leg[e]? .* auf)\b", re.IGNORECASE
 )
@@ -199,6 +206,14 @@ def guard(turn: Turn, response: dict) -> tuple[dict, str]:
         and _valid_call(calls[0], turn)
     ):
         return response, "call"
+    elif (
+        not calls
+        and isinstance(message.get("content"), str)
+        and message["content"].strip()
+        and turn.tools
+        and not _CLAIM.search(message["content"])
+    ):
+        return response, "text"
     elif not turn.tools:
         answer = "Die Musiksteuerung ist gerade nicht verfügbar."
     return {

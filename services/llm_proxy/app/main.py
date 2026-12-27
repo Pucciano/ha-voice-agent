@@ -167,7 +167,7 @@ def create_app(
 
     api = fastapi.FastAPI(
         title="ha-voice-agent llm_proxy",
-        version="0.2.2",
+        version="0.2.3",
         lifespan=lifespan,
     )
 

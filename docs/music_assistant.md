@@ -70,7 +70,9 @@ answer is unconfirmed. This checks the player, not audible sound.
 
 The proxy narrows tools on recognised German music turns and checks the
 returned call even if the upstream ignores the tool list. It accepts a
-single call per turn. It does not interpret every sentence or enforce
+single call per turn. A text answer without a call passes through unless it claims
+playback, pausing or another change; such a claim is replaced by a fixed
+message. It does not interpret every sentence or enforce
 permissions on unrelated commands. Keep HA exposure restrictive. The
 original request stays in the capture. The additional `routing` object
 records the selected tool names, decision and, when replaced, the proposed

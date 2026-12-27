@@ -193,3 +193,21 @@ def test_reused_id_from_another_turn_does_not_confirm_a_call(tmp_path):
     path = next(directory.glob("*.jsonl"))
     first = json.loads(path.read_text().splitlines()[0])
     assert export(directory, {first["request_id"]}, tmp_path / "out.jsonl") == 0
+
+
+def test_plain_text_without_claim_passes_through():
+    with proxy(
+        upstream=fake(completion("Ich habe den Namen nicht verstanden."))
+    ) as (client, _):
+        msg = send(client, ask("Spiele Musik von Xqzvbnmwrt auf Spotify."))
+    assert msg["content"] == "Ich habe den Namen nicht verstanden."
+    assert not msg.get("tool_calls")
+
+
+def test_text_claiming_playback_is_still_blocked():
+    with proxy(upstream=fake(completion("Ich spiele es jetzt."))) as (
+        client,
+        _,
+    ):
+        msg = send(client, ask("Spiele Musik von Xqzvbnmwrt auf Spotify."))
+    assert "nicht sicher" in msg["content"]
